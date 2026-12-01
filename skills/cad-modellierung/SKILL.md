@@ -1,6 +1,6 @@
 ---
 name: cad-modellierung
-description: Baut 3D-CAD-Modelle in FreeCAD oder SolidWorks aus einer Beschreibung, Skizze, einem Foto, einer Zeichnung, einer vorhandenen STEP-Datei oder einem Scan (STL) – mit Infophase, Programmauswahl, automatischer Installation fehlender Software, Bau über einen geprüften Bauplan (Parameter, Muster, Spiegeln, Loft, Zug, Text, Import; freies Skript nur für Sonderfälle), Selbstprüfung mit Merkmalsliste und Vorschaubild samt Schnitt und Ausgabe als native Datei, STEP, STL, 3MF und auf Wunsch technischer Zeichnung nach ISO GPS. Laden, sobald ein Bauteil, Ersatzteil, Halter, Gehäuse, Adapter, Welle, Platte, Flansch, 3D-Druck-Teil oder sonst ein CAD-Modell erstellt, geändert, konstruiert, modelliert oder als STEP/STL/3MF erzeugt werden soll, wenn ein Scan oder eine STL vermessen, nachgebaut oder in STEP gewandelt werden soll, wenn FreeCAD- oder SolidWorks-Modellierung gefragt ist, oder wenn /teil-erstellen aufgerufen wird. Nicht für Blechabwicklungen oder Baugruppen mit beweglichen Verknüpfungen.
+description: Baut 3D-CAD-Modelle in FreeCAD oder SolidWorks aus einer Beschreibung, Skizze, einem Foto, einer Zeichnung, einer vorhandenen STEP-Datei oder einem Scan (STL) – mit Infophase, Programmauswahl, automatischer Installation fehlender Software, Bau über einen geprüften Bauplan (Parameter, Muster, Spiegeln, Loft, Zug, Text, Import; freies Skript nur für Sonderfälle), Selbstprüfung mit Merkmalsliste und Vorschaubild samt Schnitt und Ausgabe als native Datei, STEP, STL, 3MF und auf Wunsch technischer Zeichnung nach ISO GPS. Laden, sobald ein Bauteil, Ersatzteil, Halter, Gehäuse, Adapter, Welle, Platte, Flansch, 3D-Druck-Teil oder sonst ein CAD-Modell erstellt, geändert, konstruiert, modelliert oder als STEP/STL/3MF erzeugt werden soll, wenn ein Scan oder eine STL vermessen, nachgebaut oder in STEP gewandelt werden soll, wenn FreeCAD- oder SolidWorks-Modellierung gefragt ist, oder wenn /teil-erstellen aufgerufen wird. Auch für SolidWorks-Baugruppen aus Teilen mit fester Lage (bauen, Platzhalter ersetzen, Kaufteil nach Herstellerdaten nachbauen und einsetzen). Nicht für Blechabwicklungen oder bewegliche Verknüpfungen.
 ---
 
 # CAD-Modell bauen (FreeCAD / SolidWorks)
@@ -32,7 +32,9 @@ python -I scripts/modell.py umgebung
 Laut `umgebung`, immer **erst nach Zustimmung**: `modell.py installieren freecad` (Open Source, ca. 500 MB, über winget) oder `installieren pywin32` (für SolidWorks). SolidWorks selbst lässt sich nicht installieren – dann FreeCAD vorschlagen.
 
 ### 4. Bauweg wählen
-Der **Bauplan** deckt fast alles ab (`references/bauplan.md`; beim ersten Plan einer Sitzung ganz lesen). Freier Code nur nach `references/freie-skripte.md`, und dann so wenig wie möglich. Muster, Spiegeln, Loft, Zug, Text, Import, geneigte Ebenen, Schrägen und modellierte Gewinde baut bisher nur FreeCAD – braucht das Teil so etwas und will der Nutzer SolidWorks, in FreeCAD bauen und die STEP-Datei übergeben.
+Der **Bauplan** deckt fast alles ab (`references/bauplan.md`; beim ersten Plan einer Sitzung ganz lesen). Freier Code nur nach `references/freie-skripte.md`, und dann so wenig wie möglich. Muster, Spiegeln, Loft, Zug, Text, Import, geneigte Ebenen und Schrägen bauen FreeCAD **und** SolidWorks. Nur FreeCAD: modellierte Gewinde, Bohrspitzen und Dreh-Features auf geneigten Ebenen – braucht das Teil so etwas und will der Nutzer SolidWorks, in FreeCAD bauen und die STEP-Datei übergeben.
+
+**Kaufteile** (Normteile, Spannelemente, Gelenkarme, Motoren …), die nach Herstellerdaten nachgebaut werden sollen: erst `references/kaufteile.md`.
 
 ### 5. Bauplan schreiben und bauen
 - Ablage: `CAD-Teile/<Teilname>/<Teilname>.json` im Arbeitsordner (oder wo der Nutzer will). Kurze Pfade.
@@ -63,6 +65,15 @@ Mit dem Skill `iso-gps-bemassung` auf dem CAD-Weg weiter (`../iso-gps-bemassung/
 - Kurz: Dateien (Pfad), Größe/Masse, getroffene Annahmen, was nicht geprüft werden konnte (z. B. Passung nur rechnerisch, Druck nicht simuliert).
 - Plan-JSON nicht in den Chat kopieren – er liegt neben dem Teil und ist die Grundlage für Änderungen.
 
+## Baugruppen (SolidWorks)
+Mehrere Teile als SolidWorks-Baugruppe zusammensetzen oder eine vorhandene Baugruppe ändern (Platzhalter entfernen, Kaufteil einsetzen): Baugruppenplan nach `references/baugruppen.md`, dann
+```
+python -I scripts/modell.py baugruppe <baugruppe.json>
+```
+Jede Komponente bekommt ihre Lage aus dem Plan und wird fixiert (keine beweglichen Verknüpfungen). Der Lauf prüft Kollisionen, fehlende Dateien und Toolbox-Normteile. Eine vorhandene Baugruppe wird immer kopiert, das Original bleibt unverändert. Auslesen einer Baugruppe (Komponenten, Lage, Massen, Kollisionen): `../iso-gps-bemassung/scripts/cad/cad.py analysieren <baugruppe.SLDASM>`. Baugruppenzeichnung mit Stückliste und Positionsnummern: `15-cad-workflow.md` im Skill `iso-gps-bemassung`.
+
+Danach immer `python -I ../iso-gps-bemassung/scripts/cad/cad.py schliessen` – schließt nur, was das Plugin geöffnet hat.
+
 ## Änderungen und Varianten
 - Maß ändern: Parameter im Plan ändern, `bauen` erneut – die Dateien werden ersetzt.
 - Variante ohne Planänderung: `bauen plan.json --param L=100,dk=10 --name Halter-100`.
@@ -70,6 +81,6 @@ Mit dem Skill `iso-gps-bemassung` auf dem CAD-Weg weiter (`../iso-gps-bemassung/
 - Gleicher Plan mit `--cad solidworks` baut das Teil dort identisch nach, solange er nur die gemeinsamen Features nutzt.
 
 ## Grenzen
-- Keine Blechabwicklung, keine beweglichen Baugruppen. Organische Freiformflächen (Karosserie, Ergonomiegriff) entstehen nicht zuverlässig per Skript: Grundkörper liefern oder den Scan als Volumenkörper wandeln und das offen sagen.
+- Keine Blechabwicklung, keine beweglichen Verknüpfungen in Baugruppen (Lage fest aus dem Plan). Organische Freiformflächen (Karosserie, Ergonomiegriff) entstehen nicht zuverlässig per Skript: Grundkörper liefern oder den Scan als Volumenkörper wandeln und das offen sagen.
 - Gewinde sind kosmetisch, außer mit `gewinde_modelliert` (FreeCAD, für den Druck ab M6). Außengewinde werden nicht modelliert.
 - Bohrungen haben einen flachen Grund, außer mit `spitze`.

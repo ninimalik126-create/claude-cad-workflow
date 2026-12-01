@@ -73,15 +73,21 @@ class Catia(Adapter):
         return "CATIA V5"
 
     def schliessen(self):
-        docs = self.cat.Documents()
-        for i in range(docs.Count(), 0, -1):
-            docs.Item(i).Close()
+        # nur Dokumente, die dieser Lauf selbst geöffnet hat – nie Dokumente des Nutzers
+        for doc in reversed(getattr(self, "_eigene", [])):
+            try:
+                doc.Close()
+            except Exception:
+                pass
+        self._eigene = []
 
     def oeffnen(self, pfad):
         pfad = os.path.abspath(pfad)
         if not os.path.exists(pfad):
             raise CadFehler(f"Datei nicht gefunden: {pfad}")
-        return self.cat.Documents().Open(pfad)
+        doc = self.cat.Documents().Open(pfad)
+        self.__dict__.setdefault("_eigene", []).append(doc)
+        return doc
 
     def testteil(self, pfad):
         raise CadFehler("Selbsttest-Teil für CATIA ist nicht hinterlegt – vorhandenes Teil mit 'zeichnen' testen")

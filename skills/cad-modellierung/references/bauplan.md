@@ -1,6 +1,6 @@
 # Bauplan-Format (JSON)
 
-Ein Bauplan beschreibt ein Einzelteil als Folge von Features. Die Grundfeatures bauen in FreeCAD **und** SolidWorks dasselbe Teil (in Tests volumengleich); was nur FreeCAD kann, ist mit **FC** markiert.
+Ein Bauplan beschreibt ein Einzelteil als Folge von Features. Alle Features bauen in FreeCAD **und** SolidWorks dasselbe Teil (in Tests volumengleich; Ausformungen und Schrift weichen um unter 0,2 % ab, weil Flächen und Schriftarten der Programme verschieden sind). Was nur FreeCAD kann, ist mit **FC** markiert.
 
 ```json
 {
@@ -24,6 +24,7 @@ Ein Bauplan beschreibt ein Einzelteil als Folge von Features. Die Grundfeatures 
 | `soll.huelle` | **immer angeben** | `[xmin, ymin, zmin, xmax, ymax, zmax]` (oder `[dx, dy, dz]`). Wird nach dem Bau auf 0,01 mm geprüft und findet Lage- und Richtungsfehler. |
 | `soll.volumen` | nein | mm³, Toleranz `soll.toleranz_volumen_prozent` (Standard 0,5) |
 | `ansichten` | nein | Ansichten des Vorschaubilds, siehe unten |
+| `farbe` | nein | Teilfarbe in SolidWorks: `schwarz`, `stahl`, `alu`, `messing`, `rot`, `blau`, `gruen`, `gelb`, `weiss`, `grau`, `orange` oder `[r, g, b]` |
 
 ## Parameter
 
@@ -50,7 +51,7 @@ Alle Maße in mm. Z ist oben. Jedes Feature, das skizziert, nennt eine **Ebene**
 `versatz: 10` auf `XY` heißt: Skizze liegt bei z = 10. `richtung`: `"+"` (zur Plus-Richtung), `"-"` oder `"beide"` (symmetrisch, Gesamtmaß).
 Skizzenpunkte sind `[u, v]` in dieser Ebene. Beispiel `XZ`: `[40, 5]` ist x = 40, z = 5.
 
-**Geneigte Ebene (FC):** statt des Namens ein Objekt
+**Geneigte Ebene:** statt des Namens ein Objekt (in SolidWorks über eine Hilfsebene; Dreh-Features darauf nur in FreeCAD)
 `{"basis": "XY", "ursprung": [30, 0, 10], "drehen": [["X", 60]]}` – die Grundebene wird nacheinander um globale Achsrichtungen gedreht (Rechte-Hand-Regel), u = v = 0 liegt im `ursprung`. Plus-Richtung und `versatz` drehen mit. Für schräge Bohrungen, Taschen und Anbauten.
 
 Tipp: Den Nullpunkt so legen, dass die Hauptmaße einfache Zahlen werden (Teil ab 0 aufbauen oder symmetrisch um 0).
@@ -79,20 +80,20 @@ Jedes Feature hat `typ` und sollte eine sprechende `id` haben (wird Name im Feat
 
 | typ | Felder | Wirkung |
 |---|---|---|
-| `block` | `ebene`, `versatz`, `profil`, `hoehe`, `richtung` (Std. `+`), `schraege` **FC** | Extrusion, fügt Material hinzu. `schraege` in Grad: positiv verjüngt in Extrusionsrichtung (Entformungsschräge) |
-| `tasche` | `ebene`, `versatz`, `profil`, `tiefe` **oder** `durch: true`, `richtung` (Std. `-`), `schraege` **FC** | Extrusionsschnitt |
+| `block` | `ebene`, `versatz`, `profil`, `hoehe`, `richtung` (Std. `+`), `schraege` | Extrusion, fügt Material hinzu. `schraege` in Grad: positiv verjüngt in Extrusionsrichtung (Entformungsschräge) |
+| `tasche` | `ebene`, `versatz`, `profil`, `tiefe` **oder** `durch: true`, `richtung` (Std. `-`), `schraege` | Extrusionsschnitt |
 | `drehteil` | `ebene`, `achse` (in der Ebene, durch 0), `profil` (halbe Kontur, eine Seite der Achse), `winkel` (Std. 360) | Rotation |
 | `drehnut` | wie `drehteil` | Rotationsschnitt (Einstich, Freistich, Nut) |
 | `bohrung` | `ebene`, `versatz` (= Oberfläche), `mitte`/`muster`, `d` **oder** `gewinde: "M6"` / `"M10x1"` **oder** `durchgang: "M6"`, `tiefe` oder `durch`, `richtung` (Std. `-`), optional `gewindetiefe`, `flachsenkung: {"d", "tiefe"}`, `senkung: {"d", "winkel": 90}`, `spitze: 118` **FC**, `gewinde_modelliert: true` + `gewindespiel` **FC** | Bohrung mit flachem Grund. Gewinde: Kernloch d − P und kosmetisches Gewinde. `durchgang`: ISO 273 mittel. `spitze`: Bohrkegel, `tiefe` zählt bis zur Schulter. `gewinde_modelliert`: echtes Gewindeprofil für den Druck (ab M6), `gewindespiel` z. B. 0,3 |
 | `fase` | `kanten` (Auswahl), `laenge`, optional `winkel` (45) | Fase |
 | `verrundung` | `kanten`, `r` | Verrundung |
 | `schale` | `flaechen` (zu öffnende Flächen), `dicke`, `nach` (`innen`) | Aushöhlen |
-| `muster` **FC** | `von` (ID oder Liste von IDs; Standard: das Feature davor), dazu `linear: {"richtung": "X", "anzahl": 5, "abstand": 12}` (auch Liste aus zwei Richtungen, `"-X"` oder negativer Abstand kehrt um) **oder** `kreis: {"achse": "Z", "anzahl": 6, "durch": [x, y, z], "winkel": 360}` (statt `winkel` auch `teilung`) | Wiederholt ganze Features. `anzahl` zählt das Original mit. Bei `winkel` 360 gleichmäßig verteilt |
-| `spiegeln` **FC** | `von`, `ebene` (`XY`, `XZ`, `YZ`), `versatz` | Spiegelt ganze Features an der Ebene |
-| `loft` **FC** | `schnitte: [{"ebene", "versatz", "profil"}, …]` (je genau eine Kontur), `abziehen`, `geregelt`, `geschlossen` | Ausformung zwischen Querschnitten, z. B. eckig auf rund |
-| `zug` **FC** | `profil`, `pfad: {"ebene", "versatz", "linie": [Punkte und Bögen wie bei kontur], "geschlossen"}`, `ecken` (`scharf`/`rund`), `abziehen` | Profil entlang eines Pfads (Rohrbügel, Griff, Wulst, Dichtungsnut). Das Profil steht am Pfadanfang senkrecht zum Pfad, sein Nullpunkt liegt auf dem Pfad: u zeigt quer nach links, v in die Plus-Richtung der Pfadebene |
-| `text` **FC** | `text`, `ebene`, `versatz`, `position: [u, v]`, `hoehe` (Schrifthöhe), `tiefe`, `art` (`gravur`/`erhaben`), `richtung`, `ausrichtung` (`mitte`/`links`/`rechts`), `winkel`, `schrift` (`arialbd`, `arial`, `consola` … oder Pfad zu einer TTF) | Schrift auf einer ebenen Fläche. Sie ist von der Seite lesbar, an der die Gravur beginnt bzw. zu der die Erhebung wächst (auf der Unterseite also `richtung: "+"` bei Gravur) |
-| `import` **FC** | `datei` (STEP, BREP, IGES; relativ zum Plan), optional `drehen: [["Z", 90]]`, `verschieben: [x, y, z]` | Vorhandenes Teil als Ausgangskörper – nur als erstes Feature. Danach ändern alle übrigen Features das fremde Teil |
+| `muster` | `von` (ID oder Liste von IDs; Standard: das Feature davor), dazu `linear: {"richtung": "X", "anzahl": 5, "abstand": 12}` (auch Liste aus zwei Richtungen, `"-X"` oder negativer Abstand kehrt um) **oder** `kreis: {"achse": "Z", "anzahl": 6, "durch": [x, y, z], "winkel": 360}` (statt `winkel` auch `teilung`) | Wiederholt ganze Features. `anzahl` zählt das Original mit. Bei `winkel` 360 gleichmäßig verteilt |
+| `spiegeln` | `von`, `ebene` (`XY`, `XZ`, `YZ`), `versatz` | Spiegelt ganze Features an der Ebene |
+| `loft` | `schnitte: [{"ebene", "versatz", "profil"}, …]` (je genau eine Kontur), `abziehen`, `geregelt`, `geschlossen` | Ausformung zwischen Querschnitten, z. B. eckig auf rund |
+| `zug` | `profil`, `pfad: {"ebene", "versatz", "linie": [Punkte und Bögen wie bei kontur], "geschlossen"}`, `ecken` (`scharf`/`rund`), `abziehen` | Profil entlang eines Pfads (Rohrbügel, Griff, Wulst, Dichtungsnut). Das Profil steht am Pfadanfang senkrecht zum Pfad, sein Nullpunkt liegt auf dem Pfad: u zeigt quer nach links, v in die Plus-Richtung der Pfadebene |
+| `text` | `text`, `ebene`, `versatz`, `position: [u, v]`, `hoehe` (Schrifthöhe), `tiefe`, `art` (`gravur`/`erhaben`), `richtung`, `ausrichtung` (`mitte`/`links`/`rechts`), `winkel`, `schrift` (`arialbd`, `arial`, `consola` … oder Pfad zu einer TTF) | Schrift auf einer ebenen Fläche. Sie ist von der Seite lesbar, an der die Gravur beginnt bzw. zu der die Erhebung wächst (auf der Unterseite also `richtung: "+"` bei Gravur) |
+| `import` | `datei` (STEP, BREP, IGES; relativ zum Plan), optional `drehen: [["Z", 90]]`, `verschieben: [x, y, z]` | Vorhandenes Teil als Ausgangskörper – nur als erstes Feature. Danach ändern alle übrigen Features das fremde Teil |
 | `frei` | `beschreibung`, `freecad` (Code), `solidworks` (Code) | Programmcode für Sonderfälle, siehe freie-skripte.md |
 
 Fase und Verrundung nehmen tangential anschließende Kanten automatisch mit (`"tangential": false` schaltet das ab). Wiederholen und spiegeln lassen sich block, tasche, bohrung, drehteil, drehnut, loft, zug und text – nicht Fasen, Radien oder Schalen (die gehören ans Ende und wählen ihre Kanten selbst).

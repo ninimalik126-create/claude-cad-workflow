@@ -99,7 +99,7 @@ def main():
     p.add_argument("zeichnung")
     p.add_argument("--dxf", action="store_true")
     p.add_argument("--cad")
-    p = sub.add_parser("schliessen", help="alle Dokumente im CAD ohne Speichern schließen")
+    p = sub.add_parser("schliessen", help="vom Plugin geöffnete Dokumente ohne Speichern schließen")
     p.add_argument("--cad")
     args = ap.parse_args()
     try:
@@ -138,8 +138,19 @@ def main():
             for p in a.exportieren(args.zeichnung, ("pdf", "dxf") if args.dxf else ("pdf",)):
                 print(p)
         elif args.befehl == "schliessen":
+            if (args.cad or "solidworks") == "solidworks":
+                from cad_solidworks import SolidWorks
+                pid = SolidWorks.haengende_beenden()  # eigene, unsichtbar hängende Instanz
+                if pid:
+                    ausgabe({"solidworks_beendet": True, "info": f"hängende Plugin-Instanz {pid} beendet"})
+                    return 0
+                if not SolidWorks.verfuegbar()[1]:  # nichts zu schließen – SolidWorks nicht eigens starten
+                    ausgabe({"info": "SolidWorks läuft nicht"})
+                    return 0
             a = waehle_adapter(args.cad)
-            a.schliessen()
+            erg = a.schliessen()
+            if erg:
+                ausgabe(erg)
     except CadFehler as ex:
         print(f"Fehler: {ex}", file=sys.stderr)
         return 2

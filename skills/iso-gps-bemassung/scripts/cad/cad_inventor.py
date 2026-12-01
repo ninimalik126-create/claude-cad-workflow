@@ -66,13 +66,21 @@ class Inventor(Adapter):
         return self.app.SoftwareVersion.DisplayVersion
 
     def schliessen(self):
-        self.app.Documents.CloseAll(False)
+        # nur Dokumente, die dieser Lauf selbst geöffnet hat – nie Dokumente des Nutzers
+        for doc in reversed(getattr(self, "_eigene", [])):
+            try:
+                doc.Close(True)
+            except Exception:
+                pass
+        self._eigene = []
 
     def oeffnen(self, pfad):
         pfad = os.path.abspath(pfad)
         if not os.path.exists(pfad):
             raise CadFehler(f"Datei nicht gefunden: {pfad}")
-        return self.app.Documents.Open(pfad, True)
+        doc = self.app.Documents.Open(pfad, True)
+        self.__dict__.setdefault("_eigene", []).append(doc)
+        return doc
 
     def testteil(self, pfad):
         raise CadFehler("Selbsttest-Teil für Inventor ist nicht hinterlegt – vorhandenes Teil mit 'zeichnen' testen")

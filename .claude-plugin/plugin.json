@@ -1,6 +1,6 @@
 {
   "name": "claude-cad-workflow",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "CAD-Teile aus Beschreibung, Skizze, Foto, STEP-Datei oder Scan bauen (FreeCAD und SolidWorks, Bauplan mit Parametern, Selbstprüfung mit Merkmalsliste und Schnittbild, Ausgabe nativ/STEP/STL/3MF), Scans vermessen und in STEP wandeln, technische Zeichnungen nach ISO GPS bemaßen, tolerieren, prüfen und erzeugen.",
   "author": {
     "name": "Malik",

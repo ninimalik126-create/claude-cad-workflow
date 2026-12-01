@@ -25,8 +25,9 @@ ACHSEN = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1)}
 TYPEN_PLUS = {"block", "drehteil"}
 TYPEN_MINUS = {"tasche", "drehnut", "bohrung"}
 # Diese Typen baut bisher nur FreeCAD (SolidWorks meldet sie als nicht unterstützt)
-NUR_FREECAD = {"muster", "spiegeln", "loft", "zug", "text", "import"}
-TYPEN = TYPEN_PLUS | TYPEN_MINUS | {"fase", "verrundung", "schale", "frei"} | NUR_FREECAD
+NUR_FREECAD = set()  # seit 0.5.0 baut auch SolidWorks muster, spiegeln, loft, zug, text, import
+BEIDE_NEU = {"muster", "spiegeln", "loft", "zug", "text", "import"}
+TYPEN = TYPEN_PLUS | TYPEN_MINUS | {"fase", "verrundung", "schale", "frei"} | BEIDE_NEU
 # Features mit eigener Skizze: nur sie lassen sich als Muster wiederholen oder spiegeln
 SKIZZENTYPEN = {"block", "tasche", "bohrung", "drehteil", "drehnut", "loft", "zug", "text"}
 FERTIGUNG = {"fdm", "sla", "fraesen", "drehen"}
@@ -756,9 +757,9 @@ def nur_freecad(f):
     t = f.get("typ")
     if t in NUR_FREECAD:
         return f"Feature-Typ '{t}' gibt es bisher nur in FreeCAD"
-    if geneigt(f.get("ebene", "XY")):
-        return "geneigte Ebenen (ebene als Objekt) gibt es bisher nur in FreeCAD"
-    for k in ("schraege", "gewinde_modelliert"):
+    if geneigt(f.get("ebene", "XY")) and t in ("drehteil", "drehnut"):
+        return "Dreh-Features auf geneigten Ebenen gibt es bisher nur in FreeCAD"
+    for k in ("gewinde_modelliert",):
         if f.get(k):
             return f"'{k}' gibt es bisher nur in FreeCAD"
     return None

@@ -2,9 +2,13 @@
 
 Alle Längen der SolidWorks-API sind in Metern; nach außen wird in mm gearbeitet.
 """
+import json
 import math
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import winreg
 
 import pythoncom
@@ -38,8 +42,9 @@ VIEW_NAMES = {  # Normansicht -> mögliche Namen (englisch/deutsch)
     "links": ["*Left", "*Links"], "rechts": ["*Right", "*Rechts"],
     "iso": ["*Isometric", "*Isometrisch"],
 }
-PAPER = {"A4H": (5, 0.210, 0.297), "A4": (5, 0.210, 0.297), "A3": (8, 0.420, 0.297), "A2": (9, 0.594, 0.420),
-         "A1": (10, 0.841, 0.594), "A0": (11, 1.189, 0.841)}
+# Blattgröße -> (swDwgPaperSizes_e, Breite m, Höhe m); A4 = hochkant (wie ISO 5457), A4Q = quer
+PAPER = {"A4H": (7, 0.210, 0.297), "A4": (7, 0.210, 0.297), "A4Q": (6, 0.297, 0.210), "A3": (8, 0.420, 0.297),
+         "A2": (9, 0.594, 0.420), "A1": (10, 0.841, 0.594), "A0": (11, 1.189, 0.841)}
 
 
 def sw_text(s):
@@ -73,16 +78,110 @@ class SolidWorks(Adapter):
         return True, laeuft, "COM SldWorks.Application"
 
     # ------------------------------------------------------------------ Verbindung
+    # Das Plugin merkt sich in einer Zustandsdatei, welche SolidWorks-Instanz es selbst gestartet und welche
+    # Dokumente es selbst geöffnet hat. 'schliessen' fasst nur diese an – nie Dokumente des Nutzers.
     def verbinden(self, sichtbar=True):
         pythoncom.CoInitialize()
-        self.sw = O(win32com.client.Dispatch("SldWorks.Application"))
-        self.sw.Visible = sichtbar
+        z = _zustand_laden()
+        try:
+            raw = win32com.client.GetActiveObject("SldWorks.Application")
+            neu = False
+        except Exception:
+            laufend = _sw_pids()
+            if laufend:
+                eigen = z.get("selbst") and z.get("pid") in laufend
+                raise CadFehler(
+                    "SolidWorks läuft, ist aber über COM nicht erreichbar (unsichtbare Instanz). "
+                    + ("Sie wurde vom Plugin gestartet: 'cad.py schliessen' beendet sie." if eigen else
+                       "Bitte SolidWorks sichtbar öffnen oder selbst beenden und dann erneut versuchen."))
+            raw = win32com.client.Dispatch("SldWorks.Application")
+            neu = True
+        self.sw = O(raw)
+        pid = self.sw.GetProcessID()
+        if neu:
+            z = {"pid": pid, "selbst": True, "dokumente": []}
+        elif z.get("pid") != pid:
+            z = {"pid": pid, "selbst": False, "dokumente": []}
+        _zustand_speichern(z)
+        self.zustand = z
+        if neu or sichtbar:  # ein vom Nutzer geöffnetes SolidWorks nie unsichtbar schalten
+            self.sw.Visible = sichtbar
         self.mu = self.sw.GetMathUtility()
         self.version = self.sw.RevisionNumber()
         return self.version
 
+    def _merken(self, pfad):
+        """Dokument als vom Plugin geöffnet vormerken (nur diese schließt 'schliessen')."""
+        p = os.path.normcase(os.path.abspath(pfad))
+        if p not in self.zustand["dokumente"]:
+            self.zustand["dokumente"].append(p)
+            _zustand_speichern(self.zustand)
+
     def schliessen(self):
-        self.sw.CloseAllDocuments(True)
+        """Schließt nur die Dokumente, die das Plugin selbst geöffnet hat (ohne Speichern – das Plugin
+        speichert seine Ergebnisse selbst). SolidWorks wird nur beendet, wenn das Plugin es gestartet hat
+        und danach kein anderes Dokument mehr offen ist."""
+        z = self.zustand
+        eigene = set(z.get("dokumente", []))
+        zu = []
+        for d in liste(self.sw.GetDocuments()) or []:
+            try:
+                p = M(d, "GetPathName") or ""
+            except Exception:  # schon mit der Baugruppe entladen
+                continue
+            if p and os.path.normcase(p) in eigene:
+                try:
+                    self.sw.CloseDoc(M(d, "GetTitle"))
+                    zu.append(p)
+                except Exception:
+                    pass  # schon mit einer Baugruppe/Zeichnung zusammen geschlossen
+        rest = []
+        for d in liste(self.sw.GetDocuments()) or []:
+            try:
+                rest.append({"datei": M(d, "GetPathName") or M(d, "GetTitle"),
+                             "ungespeichert": bool(M(d, "GetSaveFlag"))})
+            except Exception:
+                continue
+        beendet = False
+        if z.get("selbst") and not rest:
+            self.sw.ExitApp()
+            beendet = True
+            z = {"pid": None, "selbst": False, "dokumente": []}
+        else:
+            z["dokumente"] = []
+        _zustand_speichern(z)
+        self.zustand = z
+        return {"geschlossen": zu, "offen_gelassen": rest, "solidworks_beendet": beendet}
+
+    @staticmethod
+    def haengende_beenden():
+        """Beendet eine vom Plugin gestartete, aber nicht mehr erreichbare (unsichtbare) Instanz."""
+        z = _zustand_laden()
+        try:  # erreichbar = nicht hängend; dann nie hart beenden (der Nutzer könnte darin arbeiten)
+            pythoncom.CoInitialize()
+            win32com.client.GetActiveObject("SldWorks.Application")
+            return None
+        except Exception:
+            pass
+        if z.get("selbst") and z.get("pid") in _sw_pids():
+            subprocess.run(["taskkill", "/PID", str(z["pid"]), "/F"], capture_output=True, timeout=30)
+            _zustand_speichern({"pid": None, "selbst": False, "dokumente": []})
+            return z["pid"]
+        return None
+
+    def _gleichnamige_freigeben(self, pfad):
+        """SolidWorks öffnet keine zwei Dateien gleichen Namens. Ein gleichnamiges Dokument des Plugins (ohne
+        ungespeicherte Änderungen) wird geschlossen; eines des Nutzers bleibt – dann meldet oeffnen den Konflikt."""
+        name = os.path.basename(pfad).lower()
+        eigene = set(self.zustand.get("dokumente", []))
+        for d in liste(self.sw.GetDocuments()) or []:
+            try:
+                p = M(d, "GetPathName") or ""
+            except Exception:
+                continue
+            if p and os.path.basename(p).lower() == name and os.path.normcase(p) in eigene \
+                    and not M(d, "GetSaveFlag"):
+                self.sw.CloseDoc(M(d, "GetTitle"))
 
     def oeffnen(self, pfad):
         pfad = os.path.abspath(pfad)
@@ -92,10 +191,18 @@ class SolidWorks(Adapter):
             raise CadFehler(f"Dateityp {ext} wird von SolidWorks nicht direkt geöffnet")
         if not os.path.exists(pfad):
             raise CadFehler(f"Datei nicht gefunden: {pfad}")
+        schon_offen = self.sw.GetOpenDocumentByName(pfad) is not None
+        if not schon_offen:
+            self._gleichnamige_freigeben(pfad)
         err, warn = byref_int(), byref_int()
         doc = self.sw.OpenDoc6(pfad, typ, 1, "", err, warn)
         if doc is None:
+            if err.value == 65536:
+                raise CadFehler(f"In SolidWorks ist schon eine andere Datei namens {os.path.basename(pfad)} offen "
+                                f"(aus einem anderen Ordner) – bitte dort schließen")
             raise CadFehler(f"SolidWorks konnte {pfad} nicht öffnen (Fehlercode {err.value})")
+        if not schon_offen:
+            self._merken(pfad)
         self.sw.ActivateDoc3(M(doc, "GetTitle"), False, 0, byref_int())
         return doc
 
@@ -133,14 +240,20 @@ class SolidWorks(Adapter):
                      ("Werkstoff", "C45+N (1.0503)"), ("Ersteller", "N. N.")):
             cpm.Add3(k, 30, v, 2)
         os.makedirs(os.path.dirname(os.path.abspath(pfad)), exist_ok=True)
-        part.SaveAs3(os.path.abspath(pfad), 0, 1)
+        self._dokument_freigeben(pfad)
+        self._gleichnamige_freigeben(pfad)
+        if part.SaveAs3(os.path.abspath(pfad), 0, 1):
+            raise CadFehler(f"Testteil nicht gespeichert: {pfad} (gleichnamige Datei in SolidWorks offen?)")
+        self._merken(pfad)
         return os.path.abspath(pfad)
 
     # ------------------------------------------------------------------ Analyse
     def analysieren(self, pfad):
         doc = self.oeffnen(pfad)
+        if M(doc, "GetType") == DOC_ASM:
+            return self._baugruppe(doc, pfad)
         if M(doc, "GetType") != DOC_PART:
-            raise CadFehler("Analyse ist für Einzelteile (.SLDPRT) ausgelegt")
+            raise CadFehler("Analyse ist für Teile (.SLDPRT) und Baugruppen (.SLDASM) ausgelegt")
         ext = M(doc, "Extension")
         bodies = liste(doc.GetBodies2(0, True))
         if not bodies:
@@ -185,6 +298,57 @@ class SolidWorks(Adapter):
         }
         modell["merkmale"] = zusammenfassen(flaechen)
         self._flaechen_cache = {f["id"]: f for f in flaechen}
+        return modell
+
+    def _baugruppe(self, doc, pfad):
+        """Baugruppe: Komponenten (Pfad, Lage, unterdrückt, fehlend, Normteil), Masse und Kollisionen."""
+        try:
+            doc.ResolveAllLightWeightComponents(False)
+        except Exception:
+            pass
+        komps = []
+        for c in liste(doc.GetComponents(False)) or []:
+            p = M(c, "GetPathName") or ""
+            k = {"name": M(c, "Name2"), "datei": p, "unterdrueckt": bool(M(c, "IsSuppressed")),
+                 "fehlt": bool(p) and not os.path.exists(p), "konfiguration": M(c, "ReferencedConfiguration")}
+            try:
+                xf = liste(M(M(c, "Transform2"), "ArrayData"))
+                k["lage_mm"] = runde([v * MM for v in xf[9:12]], 3)
+                k["drehung"] = runde(xf[0:9], 6)
+            except Exception:
+                pass
+            md = M(c, "GetModelDoc2")
+            toolbox = "solidworks data" in p.lower() or "toolbox" in p.lower()
+            if md is not None:
+                try:
+                    toolbox = toolbox or bool(M(M(md, "Extension"), "ToolboxPartType"))
+                except Exception:
+                    pass
+                if M(md, "GetType") == DOC_PART:
+                    k["werkstoff"] = self._werkstoff(md)
+            k["normteil_toolbox"] = toolbox
+            komps.append(k)
+        mp = M(M(doc, "Extension"), "CreateMassProperty")
+        kollisionen = []
+        try:
+            idm = M(doc, "InterferenceDetectionManager")
+            idm.TreatCoincidenceAsInterference = False
+            idm.IncludeMultibodyPartInterferences = False
+            for i in liste(idm.GetInterferences()) or []:
+                namen = [M(c, "Name2") for c in liste(M(i, "Components"))]
+                k = {"komponenten": namen, "volumen_mm3": runde(M(i, "Volume") * 1e9, 3)}
+                if any(re.search(r"gewinde|schraube|screw|bolt|stift|zapfen|mutter|nut", n, re.I) for n in namen):
+                    k["hinweis"] = "vermutlich Gewindeeingriff (Bolzen gegen Kernloch) – meist gewollt"
+                kollisionen.append(k)
+            idm.Done()
+        except Exception as ex:
+            kollisionen = [{"fehler": f"Kollisionsprüfung nicht möglich: {ex}"}]
+        modell = {"cad": "solidworks", "typ": "baugruppe", "datei": os.path.abspath(pfad), "einheit": "mm",
+                  "masse_kg": runde(mp.Mass(), 4) if mp else None, "komponenten": komps,
+                  "fehlende": [k["datei"] for k in komps if k["fehlt"]],
+                  "normteile_toolbox": sorted({os.path.basename(k["datei"]) for k in komps if k["normteil_toolbox"]}),
+                  "kollisionen": kollisionen, "flaechen": [], "merkmale": {"achsen": [], "durchmesser": []}}
+        self._flaechen_cache = {}
         return modell
 
     def _werkstoff(self, doc):
@@ -279,44 +443,61 @@ class SolidWorks(Adapter):
 
     # ------------------------------------------------------------------ Zeichnung
     def zeichnen(self, auftrag, basis="."):
-        """Erzeugt aus einem Zeichnungsauftrag eine SolidWorks-Zeichnung (.SLDDRW + PDF)."""
+        """Erzeugt aus einem Zeichnungsauftrag eine SolidWorks-Zeichnung (.SLDDRW + PDF).
+
+        Neu angelegt (Blatt aus Vorlage/Blattformat) oder – mit blatt.zeichnung – eine vorhandene Zeichnung
+        überarbeitet: Kopie, Blattformat und Schriftfeld bleiben, alte Ansichten und Beschriftungen gehen."""
         prot = Protokoll()
         teil = _pfad(auftrag["teil"], basis)
+        aus = auftrag.get("ausgabe") or {}
+        if isinstance(aus, str):
+            aus = {"name": aus}
+        ordner = _pfad(aus.get("ordner", os.path.dirname(teil)), basis)
+        name = aus.get("name") or auftrag.get("eigenschaften", {}).get("Zeichnungsnummer") \
+            or os.path.splitext(os.path.basename(teil))[0]
+        os.makedirs(ordner, exist_ok=True)
+        ziel = os.path.join(ordner, name + ".SLDDRW")
+        if len(ziel) > 250:
+            raise CadFehler(f"Pfad zu lang für SolidWorks ({len(ziel)} Zeichen): {ziel}")
+        if auftrag.get("teil_kopie"):
+            teil = self._teil_kopie(teil, auftrag["teil_kopie"], ordner, prot)
         modell = self.analysieren(teil)
         self.fl = {f["id"]: f for f in modell["flaechen"]}
         part = self.oeffnen(teil)
         b = auftrag.get("blatt", {})
-        fmt = str(b.get("format", "A3")).upper()
-        if fmt not in PAPER:
-            raise CadFehler(f"Blattformat {fmt} unbekannt ({', '.join(PAPER)})")
-        paper, W, H = PAPER[fmt]
         s1, s2 = _massstab(b.get("massstab", "1:1"))
-        vorlage = _pfad(b["vorlage"], basis) if b.get("vorlage") else self.sw.GetUserPreferenceStringValue(10)
-        drw = self.sw.NewDocument(vorlage, paper, W, H)
-        if drw is None:
-            raise CadFehler(f"Zeichnung konnte nicht angelegt werden (Vorlage {vorlage})")
-        self.drw = drw
-        blattformat = _pfad(b["blattformat"], basis) if b.get("blattformat") else self._standard_blattformat(fmt)
-        sheet = drw.GetCurrentSheet()
-        drw.SetupSheet6(sheet.GetName(), paper, 12, s1, s2, True, blattformat or "", W, H, "Standard", True,
-                        0, 0, 0, 0, 0, 0)
-        sheet.SetProperties2(paper, 12, s1, s2, True, W, H, True)
-        prot.ok("Blatt", f"{fmt}, {s1}:{s2}, Format {os.path.basename(blattformat or '(Vorlage)')}")
+        if b.get("zeichnung"):
+            drw, sheet, paper, W, H = self._ueberarbeiten(_pfad(b["zeichnung"], basis), ziel, auftrag, prot)
+            sheet.SetProperties2(paper, 12, s1, s2, True, W, H, True)
+        else:
+            fmt = str(b.get("format", "A3")).upper()
+            if fmt not in PAPER:
+                raise CadFehler(f"Blattformat {fmt} unbekannt ({', '.join(PAPER)})")
+            paper, W, H = PAPER[fmt]
+            vorlage = _pfad(b["vorlage"], basis) if b.get("vorlage") else self.sw.GetUserPreferenceStringValue(10)
+            drw = self.sw.NewDocument(vorlage, paper, W, H)
+            if drw is None:
+                raise CadFehler(f"Zeichnung konnte nicht angelegt werden (Vorlage {vorlage})")
+            self.drw = drw
+            blattformat = _pfad(b["blattformat"], basis) if b.get("blattformat") else self._standard_blattformat(fmt)
+            sheet = drw.GetCurrentSheet()
+            drw.SetupSheet6(sheet.GetName(), paper, 12, s1, s2, True, blattformat or "", W, H, "Standard", True,
+                            0, 0, 0, 0, 0, 0)
+            sheet.SetProperties2(paper, 12, s1, s2, True, W, H, True)
+            prot.ok("Blatt", f"{fmt}, {s1}:{s2}, Format {os.path.basename(blattformat or '(Vorlage)')}")
+        self.blatt_mm = (W * MM, H * MM)
+        self._vorher = self._annotationsnamen()
 
         # Ansichten
         self.ansichten = {}
         for va in auftrag.get("ansichten", []):
-            vid = va.get("id", va.get("richtung", "vorne"))
-            name = self._modellansicht(part, va.get("richtung", "vorne"))
-            x, y = va.get("pos", [W * MM / 2, H * MM / 2])
-            v = drw.CreateDrawViewFromModelView3(teil, name, x / MM, y / MM, 0)
-            if v is None:
-                prot.fehler("Ansicht", f"{vid}: '{name}' konnte nicht erzeugt werden")
-                continue
-            vs1, vs2 = _massstab(va["massstab"]) if va.get("massstab") else (s1, s2)
-            v.ScaleDecimal = vs1 / vs2
-            self.ansichten[vid] = _Ansicht(v)
-            prot.ok("Ansicht", f"{vid}: {name} bei {x:.0f}/{y:.0f} mm, {vs1}:{vs2}")
+            try:
+                info = self._neue_ansicht(va, teil, part, (s1, s2))
+                prot.ok("Ansicht", info)
+            except Exception as ex:
+                prot.fehler("Ansicht", f"{va.get('id', va.get('richtung'))}: {ex}")
+            finally:
+                drw.ClearSelection2(True)
         sheet.SetProperties2(paper, 12, s1, s2, True, W, H, True)  # Ansichten setzen den Blattmaßstab zurück
         drw.EditRebuild3()
         for a in self.ansichten.values():
@@ -335,8 +516,19 @@ class SolidWorks(Adapter):
             self._schritt(prot, "Toleranzrahmen", g, self._rahmen)
         for s in auftrag.get("oberflaechen", []):
             self._schritt(prot, "Oberfläche", s, self._oberflaeche)
+        if auftrag.get("sammel_oberflaeche"):
+            self._schritt(prot, "Oberfläche", auftrag["sammel_oberflaeche"], self._sammel_oberflaeche)
         for n in auftrag.get("hinweise", []):
             self._schritt(prot, "Hinweis", n, self._hinweis)
+        for n in auftrag.get("beschriftungen", []):
+            self._schritt(prot, "Beschriftung", n, self._beschriftung)
+        if auftrag.get("stueckliste"):
+            self._schritt(prot, "Stückliste", auftrag["stueckliste"], lambda st: self._stueckliste(st, part, prot))
+        if auftrag.get("positionsnummern"):
+            self._schritt(prot, "Positionsnummern", auftrag["positionsnummern"],
+                          lambda pn: self._positionsnummern(pn, prot))
+        if auftrag.get("format_texte"):
+            self._format_texte(auftrag["format_texte"], prot)
 
         self._eigenschaften(part, drw, auftrag.get("eigenschaften", {}), modell, prot)
         drw.ClearSelection2(True)
@@ -344,20 +536,17 @@ class SolidWorks(Adapter):
         for dd, text in self.ersatztexte:  # SolidWorks ergänzt bei Durchmessern beim Neuaufbau wieder ⌀
             dd.SetText(1, text)
         drw.EditRebuild3()
+        if auftrag.get("ueberlappung_pruefen", True):
+            try:
+                self._ueberlappungen(prot)
+            except Exception as ex:
+                prot.warnung("Überlappung", f"Prüfung nicht möglich: {ex}")
 
         # Speichern
-        aus = auftrag.get("ausgabe") or {}
-        if isinstance(aus, str):
-            aus = {"name": aus}
-        ordner = _pfad(aus.get("ordner", os.path.dirname(teil)), basis)
-        name = aus.get("name") or auftrag.get("eigenschaften", {}).get("Zeichnungsnummer") \
-            or os.path.splitext(os.path.basename(teil))[0]
-        os.makedirs(ordner, exist_ok=True)
-        ziel = os.path.join(ordner, name + ".SLDDRW")
-        if len(ziel) > 250:
-            raise CadFehler(f"Pfad zu lang für SolidWorks ({len(ziel)} Zeichen): {ziel}")
         err, warn = byref_int(), byref_int()
         ok = drw.Extension().SaveAs3(ziel, 0, 1, NUL(), NUL(), err, warn)
+        if ok:
+            self._merken(ziel)
         prot.eintrag("Speichern", ok, ziel if ok else f"Fehlercode {err.value}")
         if aus.get("pdf", True):
             pdf = os.path.splitext(ziel)[0] + ".pdf"
@@ -387,6 +576,425 @@ class SolidWorks(Adapter):
                 raise CadFehler(f"Export {f} fehlgeschlagen (Code {err.value})")
         return aus
 
+    # ---- Überarbeiten, Teilekopie
+    def _teil_kopie(self, teil, kopie, ordner, prot):
+        """Teil in den Ausgabeordner kopieren und dort ändern (Gewindetiefen, Eigenschaften, Farbe) – das
+        Original bleibt unberührt. Für Zeichnungen, die zusammen mit den 3D-Dateien weitergegeben werden."""
+        ziel = os.path.join(ordner, os.path.basename(teil))
+        if os.path.normcase(os.path.abspath(ziel)) != os.path.normcase(os.path.abspath(teil)):
+            self._dokument_freigeben(ziel)
+            shutil.copy2(teil, ziel)
+        doc = self.oeffnen(ziel)
+        gew = {g["feature"]: g["tiefe"] for g in kopie.get("gewinde", [])}
+        f = M(doc, "FirstFeature")
+        while f is not None and gew:
+            if M(f, "Name") in gew:
+                d = f.GetDefinition()
+                d.AccessSelections(doc, NUL())
+                alt = d.ThreadDepth() * MM
+                d.ThreadDepth = gew[M(f, "Name")] / MM
+                ok = f.ModifyDefinition(d, doc, NUL())
+                doc.ForceRebuild3(False)
+                neu = f.GetDefinition().ThreadDepth() * MM
+                prot.eintrag("Gewinde", ok and abs(neu - gew[M(f, "Name")]) < 0.01,
+                             f"{M(f, 'Name')}: Gewindetiefe {_zahl(alt)} -> {_zahl(neu)} mm")
+            f = M(f, "GetNextFeature")
+        cpm = doc.Extension().CustomPropertyManager("")
+        for k, v in kopie.get("eigenschaften", {}).items():
+            for n in EIGENSCHAFTEN.get(k, [k]):
+                cpm.Add3(n, 30, str(v), 2)
+        if kopie.get("farbe"):
+            farbe_setzen(doc, kopie["farbe"])
+        ok = doc.Extension().SaveAs3(ziel, 0, 1, NUL(), NUL(), byref_int(), byref_int())
+        prot.eintrag("Teilekopie", ok, ziel)
+        return ziel
+
+    def _dokument_freigeben(self, pfad):
+        """Ein offenes Dokument dieses Pfads schließen, damit es überschrieben werden kann – aber nur ohne
+        ungespeicherte Änderungen."""
+        d = self.sw.GetOpenDocumentByName(os.path.abspath(pfad))
+        if d is None:
+            return
+        if M(d, "GetSaveFlag"):
+            raise CadFehler(f"{pfad} ist in SolidWorks mit ungespeicherten Änderungen offen – bitte speichern "
+                            f"oder schließen")
+        self.sw.CloseDoc(M(d, "GetTitle"))
+
+    def _ueberarbeiten(self, quelle, ziel, auftrag, prot):
+        """Vorhandene Zeichnung als Träger: Kopie öffnen, Ansichten und lose Beschriftungen löschen.
+        Formattexte (Schriftfeld) und Notizen bleiben, außer ihr Text steht in blatt.loesch_texte."""
+        if not os.path.exists(quelle):
+            raise CadFehler(f"Zeichnung nicht gefunden: {quelle}")
+        if os.path.normcase(os.path.abspath(quelle)) != os.path.normcase(os.path.abspath(ziel)):
+            self._dokument_freigeben(ziel)
+            shutil.copy2(quelle, ziel)
+        drw = self.oeffnen(ziel)
+        if drw.GetType() != DOC_DRW:
+            raise CadFehler("blatt.zeichnung muss eine .SLDDRW sein")
+        self.drw = drw
+        blatt = drw.GetFirstView()
+        tabellen = 0
+        if not auftrag.get("blatt", {}).get("tabellen_behalten"):  # alte Stücklisten überleben das Löschen
+            drw.ClearSelection2(True)                               # der Ansichten und verlören ihre Texte
+            v = blatt
+            while v is not None:
+                for t in liste(v.GetTableAnnotations()) or []:
+                    t = t if isinstance(t, O) else O(t)
+                    if t.GetAnnotation().Select3(True, drw.SelectionManager().CreateSelectData()):
+                        tabellen += 1
+                v = v.GetNextView()
+            if tabellen:
+                drw.EditDelete()
+        namen = []
+        v = blatt.GetNextView()
+        while v is not None:
+            namen.append(v.GetName2())
+            v = v.GetNextView()
+        drw.ClearSelection2(True)
+        for n in namen:
+            drw.Extension().SelectByID2(n, "DRAWINGVIEW", 0, 0, 0, True, 0, NUL(), 0)
+        if namen:
+            drw.EditDelete()
+        weg_texte = set(auftrag.get("blatt", {}).get("loesch_texte", []))
+        weg = 0
+        drw.ClearSelection2(True)
+        for an in liste(blatt.GetAnnotations()) or []:
+            an = an if isinstance(an, O) else O(an)
+            txt = ""
+            if an.GetType() == 6:
+                try:
+                    txt = (an.GetSpecificAnnotation().GetText() or "").strip()
+                except Exception:
+                    pass
+            # 2 Bezug, 4 Maß, 5 Toleranzrahmen, 7 Oberfläche. Notizen (6) nur auf Wunsch – sonst gingen
+            # Schriftfeldtexte verloren.
+            if an.GetType() in (2, 4, 5, 7) or (txt and txt in weg_texte):
+                an.Select3(True, drw.SelectionManager().CreateSelectData())
+                weg += 1
+        if weg:
+            drw.EditDelete()
+        sheet = drw.GetCurrentSheet()
+        pr = liste(sheet.GetProperties2())
+        W, H = float(pr[5]), float(pr[6])
+        prot.ok("Blatt", f"überarbeitet aus {os.path.basename(quelle)}: {len(namen)} Ansichten, {tabellen} Tabellen "
+                         f"und {weg} lose Beschriftungen entfernt, Blatt {W * MM:.0f} × {H * MM:.0f} mm")
+        return drw, sheet, int(pr[0]), W, H
+
+    def _annotationsnamen(self):
+        out = set()
+        v = self.drw.GetFirstView()
+        while v is not None:
+            for an in liste(v.GetAnnotations()) or []:
+                try:
+                    out.add((v.GetName2(), M(an, "GetName")))
+                except Exception:
+                    pass
+            v = v.GetNextView()
+        return out
+
+    # ---- Ansichten
+    def _neue_ansicht(self, va, teil, part, blatt_massstab):
+        drw = self.drw
+        vid, typ = va.get("id", va.get("richtung", "vorne")), va.get("typ", "modell")
+        W, H = self.blatt_mm
+        x, y = va.get("pos", [W / 2, H / 2])
+        if typ == "modell":
+            if va.get("normale"):
+                v = self._ansicht_nach_normale(teil, part, va, x, y)
+            else:
+                name = self._modellansicht(part, va.get("richtung", "vorne"))
+                v = drw.CreateDrawViewFromModelView3(teil, name, x / MM, y / MM, 0)
+            if v is not None and not va.get("massstab"):
+                v.ScaleDecimal = blatt_massstab[0] / blatt_massstab[1]
+        elif typ == "schnitt":
+            pa = self._ansicht_id(va["von"])
+            drw.ClearSelection2(True)
+            drw.ActivateView(pa.name)
+            sk = drw.SketchManager()
+            if va.get("durch") is not None:
+                c = _skizzenpunkt(pa, va["durch"])
+                h = va.get("halblaenge", 50) / MM / pa.s
+                pts = [[c[0], c[1] + h], [c[0], c[1] - h]] if va.get("blatt", "senkrecht") == "senkrecht" \
+                    else [[c[0] - h, c[1]], [c[0] + h, c[1]]]
+            else:
+                pts = [_skizzenpunkt(pa, p) for p in va["linie"]]
+            if va.get("umkehren"):
+                pts.reverse()
+            segs = [sk.CreateLine(p0[0], p0[1], 0, p1[0], p1[1], 0) for p0, p1 in zip(pts, pts[1:])]
+            drw.ClearSelection2(True)
+            for s_ in segs:
+                s_.Select4(True, NUL())
+            v = drw.CreateSectionViewAt5(x / MM, y / MM, 0, va.get("label", "A"), va.get("optionen", 0), NUL(), 0)
+        elif typ == "detail":
+            pa = self._ansicht_id(va["von"])
+            drw.ClearSelection2(True)
+            drw.ActivateView(pa.name)
+            c = _skizzenpunkt(pa, va["mitte"])
+            kreis = drw.SketchManager().CreateCircleByRadius(c[0], c[1], 0, va["r"] / MM)
+            drw.ClearSelection2(True)
+            kreis.Select4(False, NUL())
+            m1, m2 = _massstab(va.get("massstab", "2:1"))
+            v = drw.CreateDetailViewAt4(x / MM, y / MM, 0, 0, m1, m2, va.get("label", "Z"), 0, True, False, False, 5)
+            va = dict(va)
+            va.pop("massstab", None)
+        elif typ == "ausbruch":
+            pa = self._ansicht_id(va["in"])
+            drw.ClearSelection2(True)
+            drw.ActivateView(pa.name)
+            sk = drw.SketchManager()
+            if va.get("rechteck"):
+                p0, p1 = (_skizzenpunkt(pa, p) for p in va["rechteck"])
+                ents = sk.CreateCornerRectangle(p0[0], p0[1], 0, p1[0], p1[1], 0)
+                drw.ClearSelection2(True)
+                for e in liste(ents):
+                    (e if isinstance(e, O) else O(e)).Select4(True, NUL())
+            else:
+                c = _skizzenpunkt(pa, va["mitte"])
+                kreis = sk.CreateCircleByRadius(c[0], c[1], 0, va["r"] / MM)
+                drw.ClearSelection2(True)
+                kreis.Select4(False, NUL())
+            if drw.CreateBreakOutSection(va["tiefe"] / MM) is None:
+                raise CadFehler("Ausbruch nicht erzeugt (Kontur muss ganz in der Ansicht liegen)")
+            drw.EditRebuild3()
+            pa.aktualisieren()
+            return f"Ausbruch in {va['in']}, Tiefe {_zahl(va['tiefe'])} mm"
+        else:
+            raise CadFehler(f"Ansichtstyp '{typ}' unbekannt (modell, schnitt, detail, ausbruch)")
+        if v is None:
+            raise CadFehler(f"SolidWorks hat die Ansicht ({typ}) nicht erzeugt – Lage/Linie prüfen")
+        if va.get("massstab"):
+            m1, m2 = _massstab(va["massstab"])
+            v.ScaleDecimal = m1 / m2
+        if va.get("drehen"):
+            v.Angle = math.radians(va["drehen"])
+        if va.get("hlv") is not None:  # verdeckte Kanten: 1 = sichtbar (gestrichelt), 2 = entfernt
+            v.SetDisplayMode3(False, 1 if va["hlv"] else 2, False, True)
+        v.Position = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, [x / MM, y / MM])
+        drw.EditRebuild3()
+        if va.get("label_pos"):
+            for an in liste(v.GetAnnotations()) or []:
+                an = an if isinstance(an, O) else O(an)
+                if an.GetType() == 6:
+                    an.SetPosition2(va["label_pos"][0] / MM, va["label_pos"][1] / MM, 0)
+        a = _Detailansicht(v, self, va["mitte"], va.get("probe")) if typ == "detail" else _Ansicht(v)
+        self.ansichten[vid] = a
+        return (f"{vid}: {typ} {v.GetName2()} bei {x:.0f}/{y:.0f} mm, 1:{1 / v.ScaleDecimal():.3g}, "
+                f"Blick {[round(c, 2) for c in a.normale()]}")
+
+    def _ansicht_id(self, vid):
+        if vid not in self.ansichten:
+            raise CadFehler(f"Ansicht '{vid}' existiert (noch) nicht")
+        return self.ansichten[vid]
+
+    def _ansicht_nach_normale(self, teil, part, va, x, y):
+        """Normansicht suchen, deren Blickrichtung 'normale' (und optional Blatt-rechts 'rechts') ist –
+        unabhängig davon, wie das Modell im Raum liegt."""
+        for r in ("vorne", "hinten", "oben", "unten", "links", "rechts"):
+            try:
+                name = self._modellansicht(part, r)
+            except CadFehler:
+                continue
+            v = self.drw.CreateDrawViewFromModelView3(teil, name, x / MM, y / MM, 0)
+            if v is None:
+                continue
+            a = _Ansicht(v)
+            if _nah(a.normale(), va["normale"]) and (not va.get("rechts") or _nah(a.rechts(), va["rechts"])):
+                return v
+            self.drw.ClearSelection2(True)
+            self.drw.Extension().SelectByID2(v.GetName2(), "DRAWINGVIEW", 0, 0, 0, False, 0, NUL(), 0)
+            self.drw.EditDelete()
+        raise CadFehler(f"keine Normansicht mit Blickrichtung {va['normale']}"
+                        + (f" und rechts {va['rechts']}" if va.get("rechts") else "")
+                        + " – ohne 'rechts' versuchen und mit 'drehen' ausrichten")
+
+    # ---- Baugruppenzeichnung
+    def _stueckliste(self, st, part, prot):
+        a = self._ansicht_id(st.get("ansicht") or next(iter(self.ansichten)))
+        self.drw.ClearSelection2(True)
+        self.drw.Extension().SelectByID2(a.name, "DRAWINGVIEW", 0, 0, 0, False, 0, NUL(), 0)
+        typ = {"teile": 1, "oberste": 2, "eingerueckt": 3}.get(st.get("typ", "oberste"), st.get("typ", 2))
+        anker = {"oben_links": 1, "oben_rechts": 2, "unten_links": 3, "unten_rechts": 4}.get(
+            st.get("anker", "unten_links"), st.get("anker", 3))
+        konf = st.get("konfiguration") or M(M(M(part, "ConfigurationManager"), "ActiveConfiguration"), "Name")
+        vorlage = st.get("vorlage") or self._stuecklistenvorlage()
+        x, y = st["pos"]
+        t = a.v.InsertBomTable4(False, x / MM, y / MM, anker, typ, konf, vorlage, False, 0, False)
+        if t is None:
+            raise CadFehler(f"Stückliste nicht eingefügt (Vorlage {vorlage}, Konfiguration {konf})")
+        t = t if isinstance(t, O) else O(t)
+        for i, w in enumerate(st.get("spaltenbreiten", [])):
+            if w:
+                t.SetColumnWidth(i, w / MM, 0)
+        if st.get("zeilenhoehe"):
+            for r in range(t.RowCount()):
+                t.SetRowHeight(r, st["zeilenhoehe"] / MM, 0)
+        ersetzen = []
+        for such, werte in st.get("zeilen", {}).items():  # Zellen der Zeile, die 'such' enthält, überschreiben
+            treffer = [r for r in range(t.RowCount())
+                       if any(such in (t.Text(r, c) or "") for c in range(t.ColumnCount()))]
+            if not treffer:
+                prot.warnung("Stückliste", f"keine Zeile enthält '{such}'")
+            ersetzen += [(r, int(c), w) for r in treffer for c, w in werte.items()]
+        for r, c, txt in ersetzen:
+            did = t._o.GetIDsOfNames("Text")
+            t._o.Invoke(did, 0, pythoncom.DISPATCH_PROPERTYPUT, False, r, c, txt)
+        return f"{t.RowCount() - 1} Zeilen, Typ {typ}, Konfiguration {konf}"
+
+    def _stuecklistenvorlage(self):
+        exe = self.sw.GetExecutablePath()  # je nach Version Ordner (8.3-Kurzname) oder Programmdatei
+        wurzel = exe if os.path.isdir(exe) else os.path.dirname(exe)
+        for sp in (self.sw.GetCurrentLanguage(), "german", "english"):
+            for n in ("bom-standard.sldbomtbt", "bom-all.sldbomtbt"):
+                p = os.path.join(wurzel, "lang", sp, n)
+                if os.path.exists(p):
+                    return p
+        raise CadFehler("keine Stücklistenvorlage gefunden – 'vorlage' angeben")
+
+    def _positionsnummern(self, pn, prot):
+        a = self._ansicht_id(pn.get("ansicht") or next(iter(self.ansichten)))
+        self.drw.ClearSelection2(True)
+        self.drw.Extension().SelectByID2(a.name, "DRAWINGVIEW", 0, 0, 0, False, 0, NUL(), 0)
+        opt = self.drw.CreateAutoBalloonOptions()
+        opt.Layout = {"quadrat": 1, "kreis": 2, "oben": 3, "unten": 4, "rechts": 5, "links": 6}.get(
+            pn.get("anordnung", "kreis"), 2)
+        if self.drw.AutoBalloon5(opt) is None:
+            raise CadFehler("keine Positionsnummern erzeugt (Stückliste vorher anlegen)")
+        lage = pn.get("lage", {})
+        gesetzt = []
+        for an in liste(a.v.GetAnnotations()) or []:
+            an = an if isinstance(an, O) else O(an)
+            if an.GetType() != 6:
+                continue
+            try:
+                txt = (an.GetSpecificAnnotation().GetText() or "").strip()
+            except Exception:
+                continue
+            if txt in lage:
+                an.SetPosition2(lage[txt][0] / MM, lage[txt][1] / MM, 0)
+                gesetzt.append(txt)
+        fehlt = sorted(set(lage) - set(gesetzt))
+        if fehlt:
+            prot.warnung("Positionsnummern",
+                         f"nicht gefunden (verdeckt?): {', '.join(fehlt)} – als Hinweis eintragen")
+        return f"{a.name}: {len(gesetzt)} Nummern gesetzt"
+
+    # ---- weitere Beschriftungen
+    def _beschriftung(self, b):
+        """Hinweislinie mit Text an Fläche, Punkt oder Maß (z. B. Rändel, Kantenangabe ISO 13715)."""
+        a, anker = self._anhaengen(b)
+        zeilen = b["text"] if isinstance(b["text"], list) else [b["text"]]
+        note = self.drw.InsertNote(sw_text("\n".join(zeilen)))
+        if note is None:
+            raise CadFehler("Notiz nicht eingefügt")
+        pos = self._lage(a, anker, b, [10, 10])
+        note.GetAnnotation().SetPosition2(pos[0], pos[1], 0)
+        return zeilen[0]
+
+    def _sammel_oberflaeche(self, so):
+        """Sammelangabe neben dem Schriftfeld (ISO 21920-1): Symbol mit Wert, dahinter '( √ )'."""
+        self.drw.ClearSelection2(True)
+        self.drw.ActivateSheet(self.drw.GetCurrentSheet().GetName())
+        x, y = so["pos"]
+        art = {"abtragen": 1, "beliebig": 0, "ohne": 2}[so.get("art", "abtragen")]
+        sf = self.drw.Extension().InsertSurfaceFinishSymbol3(art, 2, x / MM, y / MM, 0, 0, 1,
+                                                            "", "", "", "", "", "", "")
+        if sf is None:
+            raise CadFehler("Sammelangabe nicht eingefügt")
+        if so.get("als_notiz"):  # SolidWorks druckt Rz-Werte im Symbol teils nicht ins PDF
+            dx, dy = so["als_notiz"] if isinstance(so["als_notiz"], list) else (6, 4)
+            nt = self.drw.InsertNote(sw_text(so["text"]))
+            nt.GetAnnotation().SetPosition2((x + dx) / MM, (y + dy) / MM, 0)
+        else:
+            sf.SetText(8, sw_text(so["text"]))
+        if so.get("klammer"):
+            nt = self.drw.InsertNote("( √ )")
+            nt.GetAnnotation().SetPosition2((x + so["klammer"]) / MM, (y + 3) / MM, 0)
+        return "Sammelangabe " + so["text"]
+
+    def _format_texte(self, eintraege, prot):
+        """Texte im Blattformat (Schriftfeld) ändern: Treffer über 'suche' (Textteil, auch $PRP-Verweis)
+        oder 'pos' [x, y] mm (±1 mm). Leerer Text leert das Feld."""
+        drw = self.drw
+        blatt = drw.GetFirstView()
+        drw.EditTemplate()
+        gefunden = set()
+        try:
+            n = blatt.GetFirstNote()
+            while n is not None:
+                p = [c * MM for c in liste(n.GetTextPoint2())[:2]]
+                roh_text = n.PropertyLinkedText() or ""
+                for i, e in enumerate(eintraege):
+                    treffer = (e["suche"] in roh_text) if e.get("suche") else \
+                        (abs(p[0] - e["pos"][0]) < 1.0 and abs(p[1] - e["pos"][1]) < 1.0)
+                    if treffer:
+                        n.SetText(sw_text(e["text"]))
+                        gefunden.add(i)
+                        prot.ok("Format", f"{e.get('suche') or e.get('pos')} -> {e['text']!r}")
+                n = n.GetNext()
+        finally:
+            drw.EditSheet()
+        for i, e in enumerate(eintraege):
+            if i not in gefunden:
+                prot.fehler("Format", f"kein Formattext zu {e.get('suche') or e.get('pos')}")
+
+    # ---- Überlappungen
+    def _ueberlappungen(self, prot):
+        """Grobe Kollisionsprüfung der Beschriftungstexte (Hüllrechtecke aus Textlage und -höhe, Breite
+        geschätzt) untereinander, mit fremden Ansichten und dem Blattrand. Ergebnis sind Warnungen; die
+        Sichtprüfung des PDFs bleibt nötig."""
+        W, H = self.blatt_mm
+        kaesten, ansichten = [], []
+        v = self.drw.GetFirstView()
+        erste = True
+        while v is not None:
+            vname = v.GetName2()
+            if not erste:
+                try:
+                    rund = v.GetDetail() is not None  # Einzelheit: runder Ausschnitt im eckigen Umriss
+                except Exception:
+                    rund = False
+                ansichten.append((vname, [c * MM for c in liste(v.GetOutline())], rund))
+            for an in liste(v.GetAnnotations()) or []:
+                an = an if isinstance(an, O) else O(an)
+                try:
+                    if an.GetType() not in (2, 4, 5, 6, 7):
+                        continue
+                    name = an.GetName()
+                    if (vname, name) in self._vorher:
+                        continue  # Schriftfeld/Format: nicht Teil dieses Auftrags
+                    box = _textkasten(an)
+                except Exception:
+                    continue
+                if box:
+                    kaesten.append((f"{vname}/{name}", vname, box))
+            kaesten += [(f"{vname}/{k}", vname, b) for k, b in _kennbuchstaben(v)]
+            erste = False
+            v = v.GetNextView()
+        n = 0
+        for i, (na, va, ba) in enumerate(kaesten):
+            if ba[0] < 0 or ba[1] < 0 or ba[2] > W or ba[3] > H:
+                prot.warnung("Überlappung", f"{na} ragt über den Blattrand")
+                n += 1
+            for nb, _, bb in kaesten[i + 1:]:
+                if _ueberschneidung(ba, bb) > 0.5:
+                    prot.warnung("Überlappung", f"{na} überdeckt {nb}")
+                    n += 1
+            flaeche = max((ba[2] - ba[0]) * (ba[3] - ba[1]), 1e-6)
+            for vn, ol, rund in ansichten:  # Umriss ist ein Rechteck: erst ab 30 % Überdeckung melden
+                if vn == va:
+                    continue
+                if rund:
+                    cx, cy, r = (ol[0] + ol[2]) / 2, (ol[1] + ol[3]) / 2, min(ol[2] - ol[0], ol[3] - ol[1]) / 2
+                    nx, ny = min(max(cx, ba[0]), ba[2]), min(max(cy, ba[1]), ba[3])
+                    trifft = math.hypot(nx - cx, ny - cy) < r - 1.0
+                else:
+                    trifft = _ueberschneidung(ba, ol) > 0.3 * flaeche
+                if trifft:
+                    prot.warnung("Überlappung", f"{na} liegt in Ansicht {vn}")
+                    n += 1
+        if not n:
+            prot.ok("Überlappung", f"{len(kaesten)} Beschriftungen ohne Überschneidung (geschätzte Textkästen)")
+
     # ---- Hilfen Zeichnung
     def _schritt(self, prot, art, spec, fn):
         try:
@@ -406,7 +1014,7 @@ class SolidWorks(Adapter):
         except Exception:
             pass
         sprachen += ["german", "english"]
-        name = {"A4H": "a4 - iso", "A4": "a4 - iso"}.get(fmt, f"{fmt.lower()} - iso")
+        name = {"A4H": "a4 - iso", "A4": "a4 - iso", "A4Q": "a4 - landscape"}.get(fmt, f"{fmt.lower()} - iso")
         for sp in sprachen:
             p = os.path.join(base, "lang", sp, "sheetformat", name + ".slddrt")
             if os.path.exists(p):
@@ -478,6 +1086,8 @@ class SolidWorks(Adapter):
         return [anker[0] + dx / MM, anker[1] + dy / MM]
 
     def _mass(self, m):
+        if m.get("typ") == "bohrung":
+            return self._bohrungsangabe(m)
         a = self._ansicht(m)
         typ = m.get("typ", "abstand")
         if typ == "abstand":
@@ -525,10 +1135,78 @@ class SolidWorks(Adapter):
         if dd is None:
             raise CadFehler("SolidWorks hat kein Maß erzeugt (Auswahl prüfen)")
         wert = dd.GetDimension2(0).GetSystemValue2("") * MM
+        soll = self._soll(m, typ)
+        if soll is not None and abs(wert - soll) > m.get("soll_tol", 0.005):
+            dd.GetAnnotation().Select3(False, self.drw.SelectionManager().CreateSelectData())
+            self.drw.EditDelete()
+            raise CadFehler(f"Maß zeigt {_zahl(wert)} statt {_zahl(soll)} mm – die Auswahl hat eine Nachbarkante "
+                            f"getroffen (Maß wieder entfernt). 'bei'/'anteil' ändern, andere Ansicht oder "
+                            f"'punkte'-Maß nehmen")
         self._toleranz(dd, m, wert)
+        if m.get("pruef"):  # Prüfmaß (ISO 129-1): ovaler Rahmen
+            dd.Inspection = True
+            if not dd.Inspection():
+                raise CadFehler("Prüfmaß-Rahmen nicht gesetzt")
         if m.get("id"):
             self.masse[m["id"]] = (dd, a, m)
-        return f"{m.get('id', typ)} = {_zahl(wert)} mm"
+        return f"{m.get('id', typ)} = {_zahl(wert)} mm" + (" (Prüfmaß)" if m.get("pruef") else "")
+
+    def _bohrungsangabe(self, m):
+        """Bohrungsangabe als Hinweis mit Hinweislinie an der Bohrungskante, Text waagrecht (ISO 129-1).
+        Der Durchmesser der getroffenen Kante muss zu 'd' oder zum Gewinde-Nenndurchmesser passen."""
+        a = self._ansicht(m)
+        p = a.p(m["punkt"])
+        self._waehle(p, ["EDGE", "SILHOUETTE"])
+        ist, grund = None, ""
+        try:
+            obj = self.drw.SelectionManager().GetSelectedObject6(1, -1)
+            kurve = obj.GetCurve()
+            if kurve.IsCircle():
+                ist = 2 * liste(kurve.CircleParams())[6] * MM
+            else:
+                grund = "keine Kreiskante getroffen"
+        except Exception:  # Zeichnungskante ohne Kurvenzugriff: Durchmesser über ein Hilfsmaß messen
+            try:
+                dd = self.drw.AddDimension2(p[0] + 0.01, p[1] + 0.01, 0)
+                if dd is not None:
+                    ist = dd.GetDimension2(0).GetSystemValue2("") * MM
+                    dd.GetAnnotation().Select3(False, self.drw.SelectionManager().CreateSelectData())
+                    self.drw.EditDelete()
+                    self.drw.ClearSelection2(True)
+                    self._waehle(p, ["EDGE", "SILHOUETTE"])
+                else:
+                    grund = "kein Maß an der Kante möglich"
+            except Exception as ex:
+                grund = str(ex)[:80]
+        erlaubt = [x for x in (m.get("d"), _nenndurchmesser(m.get("gewinde"))) if x]
+        if ist is not None and erlaubt and not any(abs(ist - x) < 0.01 for x in erlaubt):
+            raise CadFehler(f"Kante hat ⌀{_zahl(ist)} – passt nicht zu {', '.join(_zahl(x) for x in erlaubt)}; "
+                            f"'punkt' auf die Bohrungskante legen")
+        oben, unten = _bohrungstext(m)
+        note = self.drw.InsertNote(sw_text(oben + ("\n" + unten if unten else "")))
+        if note is None:
+            raise CadFehler("Bohrungsangabe nicht eingefügt")
+        pos = self._lage(a, p, m, [15, 15])
+        note.GetAnnotation().SetPosition2(pos[0], pos[1], 0)
+        return f"{m.get('id', 'Bohrung')}: {oben}" + (f" / {unten}" if unten else "") + \
+            (f" (Kante ⌀{_zahl(ist)} geprüft)" if ist else f" (Kante nicht geprüft: {grund})")
+
+    def _soll(self, m, typ):
+        """Sollwert aus der Analyse (Durchmesser, Abstand paralleler Ebenen) oder aus 'soll'."""
+        if m.get("soll") is not None:
+            return float(m["soll"])
+        try:
+            if typ == "durchmesser":
+                return float(self._f(m["flaeche"])["d"])
+            if typ == "abstand" and "von" in m and "bis" in m:
+                fa, fb = self._f(m["von"]), self._f(m["bis"])
+                if fa["typ"] == fb["typ"] == "ebene":
+                    k = dot(fa["normale"], fb["normale"])
+                    if abs(abs(k) - 1) < 1e-6:
+                        return abs(fa["lage"] - k * fb["lage"])
+        except (KeyError, TypeError, CadFehler):
+            pass
+        return None
 
     def _toleranz(self, dd, m, wert):
         dim = dd.GetDimension2(0)
@@ -759,6 +1437,40 @@ class _Ansicht:
         return [q[0] + d[0] * (nm - cur), q[1] + d[1] * (nm - cur)], True
 
 
+class _Detailansicht(_Ansicht):
+    """Einzelheit: ModelToViewTransform passt in SolidWorks nicht immer zum Ausschnitt. Der Versatz wird
+    über eine Probeauswahl ('probe' = Modellpunkt auf einer sichtbaren Kante der Einzelheit) bestimmt."""
+
+    def __init__(self, v, adapter, mitte, probe=None):
+        self.adapter, self.mitte, self.probe = adapter, mitte, probe
+        self.versatz = [0.0, 0.0]
+        _Ansicht.__init__(self, v)
+
+    def aktualisieren(self):
+        _Ansicht.aktualisieren(self)
+        t0 = list(self.t)
+        c = self.p(self.mitte)
+        ol = liste(self.v.GetOutline())
+        pos = liste(self.v.Position())
+        kandidaten = [[0.0, 0.0], [(ol[0] + ol[2]) / 2 - c[0], (ol[1] + ol[3]) / 2 - c[1]],
+                      [pos[0] - c[0], pos[1] - c[1]]]
+        if self.probe:
+            drw = self.adapter.drw
+            drw.ActivateView(self.name)
+            for off in kandidaten:
+                self.t = [t0[0] + off[0], t0[1] + off[1], t0[2]]
+                drw.ClearSelection2(True)
+                try:
+                    self.adapter._waehle(self.p(self.probe), ["EDGE", "SILHOUETTE"])
+                    self.versatz = off
+                    drw.ClearSelection2(True)
+                    return
+                except Exception:
+                    continue
+        self.versatz = kandidaten[1]  # Mitte der Einzelheit = Mitte des Ausschnitts
+        self.t = [t0[0] + self.versatz[0], t0[1] + self.versatz[1], t0[2]]
+
+
 class Protokoll:
     def __init__(self):
         self.eintraege = []
@@ -772,9 +1484,13 @@ class Protokoll:
     def fehler(self, art, info):
         self.eintrag(art, False, info)
 
+    def warnung(self, art, info):
+        self.eintraege.append({"art": art, "ok": True, "warnung": True, "info": info})
+
     def ergebnis(self, ziel):
         fehler = [e for e in self.eintraege if not e["ok"]]
-        return {"zeichnung": ziel, "fehler": len(fehler), "schritte": self.eintraege}
+        warn = [e for e in self.eintraege if e.get("warnung")]
+        return {"zeichnung": ziel, "fehler": len(fehler), "warnungen": len(warn), "schritte": self.eintraege}
 
 
 SEL_TYP = {"EDGE": 1, "FACE": 2, "VERTEX": 3, "SILHOUETTE": 46}
@@ -796,6 +1512,160 @@ EIGENSCHAFTEN = {  # Auftragsschlüssel -> Eigenschaftsnamen, die gängige Schri
 
 def NUL():
     return VARIANT(pythoncom.VT_DISPATCH, None)
+
+
+ZUSTAND = os.path.join(tempfile.gettempdir(), "ccw_solidworks.json")
+
+
+def _zustand_laden():
+    try:
+        with open(ZUSTAND, encoding="utf-8") as f:
+            z = json.load(f)
+        z.setdefault("dokumente", [])
+        return z
+    except (OSError, ValueError):
+        return {"pid": None, "selbst": False, "dokumente": []}
+
+
+def _zustand_speichern(z):
+    try:
+        with open(ZUSTAND, "w", encoding="utf-8") as f:
+            json.dump(z, f)
+    except OSError:
+        pass
+
+
+def _sw_pids():
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq SLDWORKS.exe", "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True, encoding="oem", errors="replace",
+                             timeout=30).stdout or ""
+    except Exception:
+        return []
+    pids = []
+    for z in out.splitlines():
+        t = [x.strip('"') for x in z.split('","')]
+        if len(t) > 1 and t[0].lower() == "sldworks.exe" and t[1].isdigit():
+            pids.append(int(t[1]))
+    return pids
+
+
+def _nenndurchmesser(gewinde):
+    mt = re.match(r"^\s*M\s*(\d+(?:[.,]\d+)?)", str(gewinde or ""))
+    return float(mt.group(1).replace(",", ".")) if mt else None
+
+
+def _bohrungstext(m):
+    """Bohrungsangabe nach ISO 129-1 / ISO 6410: (oben, unten), z. B. ('4× M8 ↧10', '⌀6,8 ↧13')."""
+    n = m.get("anzahl", 1)
+    vor = f"{n}× " if n and n > 1 else ""
+    d, t, durch = m.get("d"), m.get("tiefe"), m.get("durch")
+    if m.get("gewinde"):
+        gt = m.get("gewindetiefe")
+        oben = vor + m["gewinde"] + (f" ↧{_zahl(gt)}" if gt and not durch else "")
+        unten = [f"⌀{_zahl(d)}" + (f" ↧{_zahl(t)}" if t and not durch else "")] if d else []
+    else:
+        if d is None:
+            raise CadFehler("Bohrungsangabe braucht 'gewinde' oder 'd'")
+        oben = vor + f"⌀{_zahl(d)}" + (f" ↧{_zahl(t)}" if t and not durch else "")
+        unten = []
+    if m.get("senkung"):
+        s = m["senkung"]
+        unten.append(f"⌵ ⌀{_zahl(s['d'])} × {_zahl(s.get('winkel', 90))}°")
+    if m.get("flachsenkung"):
+        s = m["flachsenkung"]
+        unten.append(f"⌴ ⌀{_zahl(s['d'])} ↧{_zahl(s['tiefe'])}")
+    return oben, "\n".join(unten)
+
+
+def _skizzenpunkt(a, pm):
+    """Modellpunkt (mm) -> Skizzenkoordinate einer Zeichenansicht (m, Modellmaß, Ursprung Ansichtsmitte)."""
+    s = a.p(pm)
+    pos = liste(a.v.Position())
+    return [(s[0] - pos[0]) / a.s, (s[1] - pos[1]) / a.s]
+
+
+def _nah(a, b, tol=1e-3):
+    return all(abs(x - y) < tol for x, y in zip(a, b))
+
+
+def _textkasten(an):
+    """Geschätztes Hüllrechteck (mm, Blatt) aller Texte einer Beschriftung aus den Anzeigedaten."""
+    dd = an.GetDisplayData()
+    if dd is None:
+        return None
+    pos = liste(an.GetPosition())
+    xs, ys = [], []
+    for i in range(dd.GetTextCount()):
+        txt = re.sub(r"<[^>]+>", "X", dd.GetTextAtIndex(i) or "")
+        if not txt.strip():
+            continue
+        p = liste(dd.GetTextPositionAtIndex(i))
+        h = dd.GetTextHeightAtIndex(i) * MM
+        w = 0.68 * h * len(txt) + 0.5
+        x0, y0 = p[0] * MM, p[1] * MM
+        if abs(x0) < 1e-6 and abs(y0) < 1e-6 and pos:
+            x0, y0 = pos[0] * MM, pos[1] * MM
+        winkel = dd.GetTextAngleAtIndex(i)
+        if abs(math.sin(winkel)) > 0.7:  # senkrecht laufender Text
+            xs += [x0 - h, x0]
+            ys += [y0, y0 + w]
+        else:
+            xs += [x0, x0 + w]
+            ys += [y0, y0 + h]
+    if not xs:
+        return None
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def _kennbuchstaben(v):
+    """Kennbuchstaben von Schnittlinien und Einzelheitkreisen einer Ansicht als (Name, Kasten mm)."""
+    out = []
+    for sl in liste(v.GetSectionLines()) or []:
+        try:
+            ti = liste(sl.GetTextInfo())
+            h = sl.GetTextFormat().CharHeight() * MM
+            lab = sl.GetLabel() or "A"
+            for k in range(0, len(ti) - 2, 3):
+                x, y = ti[k] * MM, ti[k + 1] * MM  # linke obere Ecke
+                out.append((f"Schnitt {lab}", [x, y - h, x + 0.62 * h * len(lab), y]))
+        except Exception:
+            pass
+    for dc in liste(v.GetDetailCircles()) or []:
+        try:
+            p = liste(dc.GetLabelPosition())
+            h = dc.GetTextFormat().CharHeight() * MM
+            lab = dc.GetLabel() or "Z"
+            x, y = p[0] * MM, p[1] * MM
+            out.append((f"Einzelheit {lab}", [x - 0.31 * h * len(lab), y - h / 2, x + 0.31 * h * len(lab), y + h / 2]))
+        except Exception:
+            pass
+    return out
+
+
+def _ueberschneidung(a, b):
+    """Fläche (mm²) der Überschneidung zweier Rechtecke [x0, y0, x1, y1]."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+FARBEN = {"schwarz": (0.17, 0.17, 0.19), "stahl": (0.78, 0.78, 0.80), "alu": (0.85, 0.86, 0.88),
+          "messing": (0.80, 0.65, 0.30), "rot": (0.80, 0.10, 0.10), "blau": (0.15, 0.35, 0.75),
+          "gruen": (0.15, 0.55, 0.25), "gelb": (0.95, 0.80, 0.10), "weiss": (0.95, 0.95, 0.95),
+          "grau": (0.55, 0.55, 0.57), "orange": (0.95, 0.50, 0.10)}
+
+
+def farbe_setzen(doc, farbe):
+    """Teilfarbe setzen: Name aus FARBEN oder [r, g, b] (0…1 oder 0…255)."""
+    rgb = FARBEN.get(str(farbe).lower()) if isinstance(farbe, str) else tuple(farbe)
+    if rgb is None:
+        raise CadFehler(f"Farbe '{farbe}' unbekannt ({', '.join(FARBEN)})")
+    if max(rgb) > 1:
+        rgb = tuple(c / 255 for c in rgb)
+    werte = list(rgb) + [1.0, 1.0, 0.5, 0.4, 0.0, 0.0]  # Umgebung, diffus, Glanz, Glanzgrad, Transparenz, Emission
+    doc.MaterialPropertyValues = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(x) for x in werte])
+    return rgb
 
 
 def _pfad(p, basis):

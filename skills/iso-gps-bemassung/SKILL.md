@@ -29,6 +29,8 @@ Ziel jeder Zeichnung: **Eine einzige, eindeutige Auslegung.** Jedes Merkmal ist 
 - **Allgemeintoleranzen immer angeben** (ISO 22081 oder ISO 2768-1/-2 mit Hinweis zum Normstand). Siehe `references/08-allgemeintoleranzen.md`.
 - **Dezimalkomma** auf deutschsprachigen Zeichnungen (ISO 129-1 erlaubt beides, Firmenstandard folgen). Einheit mm wird nicht geschrieben.
 - **Prüfbarkeit:** Jede enge Toleranz muss zu einem realen Messmittel passen (Faustregel: Messunsicherheit ≤ 1/10 bis 1/5 der Toleranz). Siehe `references/11-pruefplanung.md`.
+- **Prüfmaße** (ovaler Rahmen, ISO 129-1) nur für tolerierte Funktionsmaße: Passungen, Maße mit eigener Toleranz, Maße, an denen eine Form- oder Lagetoleranz hängt. Maße unter Allgemeintoleranz bekommen keinen Prüfrahmen.
+- **Vorhandene Firmenzeichnungen überarbeiten statt neu anlegen**, wenn das Firmenblatt nur in der Zeichnung steckt (`blatt.zeichnung`, siehe 15-cad-workflow.md). Originale nie überschreiben.
 - **Nicht raten bei Normwerten.** Passungsgrenzmaße mit `scripts/passung.py` berechnen, nicht aus dem Gedächtnis. Werte, die nicht in den Referenzen stehen und nicht berechnet werden können, als „in Norm X nachschlagen“ kennzeichnen.
 
 ## Referenzen (bei Bedarf lesen)
@@ -55,7 +57,7 @@ Ziel jeder Zeichnung: **Eine einzige, eindeutige Auslegung.** Jedes Merkmal ist 
 
 - `scripts/passung.py` – ISO-286-Grenzabmaße und Passungsspiel, z. B. `python scripts/passung.py 25 H7/g6` oder `python scripts/passung.py 40 k6`.
 - `scripts/zeichnung.py` – erzeugt aus einer JSON-Beschreibung eine normgerechte Zeichnung (SVG, optional PDF/PNG) mit Rahmen, Schriftfeld, Ansichten, Maßen, Toleranzrahmen, Bezügen, Oberflächenzeichen und prüft die Beschreibung auf typische Fehler. Format in `references/14-generator.md`.
-- `scripts/cad/cad.py` – CAD-Anbindung: `erkennen`, `analysieren <teil>`, `zeichnen <auftrag.json>`, `export <zeichnung>`, `schliessen`, `selbsttest`. SolidWorks und FreeCAD getestet; Inventor und CATIA V5 ungetestet (CATIA teilautomatisch mit Eintrageliste). Details in `references/15-cad-workflow.md`.
+- `scripts/cad/cad.py` – CAD-Anbindung: `erkennen`, `analysieren <teil|baugruppe>`, `zeichnen <auftrag.json>`, `export <zeichnung>`, `schliessen` (nur vom Plugin geöffnete Dokumente), `selbsttest`. SolidWorks und FreeCAD getestet; in SolidWorks auch Schnitte, Einzelheiten, Ausbrüche, Prüfmaße, Bohrungsangaben, Stückliste, Positionsnummern und das Überarbeiten vorhandener Zeichnungen. Inventor und CATIA V5 ungetestet (CATIA teilautomatisch mit Eintrageliste). Details in `references/15-cad-workflow.md`.
 
 Pfade sind relativ zu diesem Skill-Ordner. Python immer mit `python -I` aufrufen.
 

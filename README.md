@@ -8,17 +8,18 @@ Du beschreibst das Teil – als Text, Skizze, Foto mit Maßen oder alte Zeichnun
 
 | Aufgabe | Ergebnis |
 |---|---|
-| Teil bauen | Native Datei (`.FCStd` / `.SLDPRT`) mit sauberem Feature-Baum, dazu wahlweise **STEP, STL, 3MF**. Maße als Parameter mit Formeln; Muster, Spiegeln, Loft, Zug entlang Pfad, Schrift, schräge Ebenen (FreeCAD) |
+| Teil bauen | Native Datei (`.FCStd` / `.SLDPRT`) mit sauberem Feature-Baum, dazu wahlweise **STEP, STL, 3MF**. Maße als Parameter mit Formeln; Muster, Spiegeln, Loft, Zug entlang Pfad, Schrift, schräge Ebenen, Formschrägen, Import |
 | Teil ändern | Vorhandene STEP-Datei laden und weiterbearbeiten; Varianten mit einem Befehl (`--param L=100`) |
 | Selbstprüfung | Jedes Feature wird einzeln geprüft (Richtung, Volumen, ein Körper), dazu Soll-Hülle, **Merkmalsliste** (Bohrungen, Zylinder, Senkungen, Radien als Zahlen) und Vorschaubild mit Ansichten und **Schnitten** |
 | 3D-Druck prüfen | Überhänge, Auflagefläche, zu dünne Wände, zu kleine Gewinde und Schrift |
 | Teile zusammen prüfen | Durchdringung und kleinster Abstand, z. B. Gehäuse und Deckel |
+| Baugruppe (SolidWorks) | aus Teilen bauen oder vorhandene ändern (Platzhalter raus, Kaufteil rein), Lage und Farbe aus dem Plan, Kollisionsprüfung; Baugruppe auslesen |
 | Scan / STL | Netz prüfen, Querschnitte als Maße auslesen (Kreise, Rechtecke, Langlöcher, Konturen), als **STEP-Volumenkörper** wandeln, Vorlage und Nachbau im Bild und in Zahlen vergleichen |
-| Zeichnung | Native, editierbare Zeichnung (FreeCAD TechDraw oder SolidWorks) plus PDF: Ansichten, Maße, ISO-Passungen, Form- und Lagetoleranzen, Bezüge, Oberflächen, Schriftfeld |
+| Zeichnung | Native, editierbare Zeichnung (FreeCAD TechDraw oder SolidWorks) plus PDF: Ansichten, Maße, ISO-Passungen, Form- und Lagetoleranzen, Bezüge, Oberflächen, Schriftfeld. In SolidWorks zusätzlich Schnitte, Einzelheiten, Ausbrüche, Prüfmaße, Bohrungsangaben, Stückliste, Positionsnummern und das Überarbeiten vorhandener Firmenzeichnungen |
 | Zeichnung prüfen | Befundliste nach einer 37-Punkte-Prüfliste (ISO 8015, 1101, 5459, 2692, 14405, 286, 129-1 …) |
 | Passungen | ISO-286-Grenzabmaße und Spiel/Übermaß |
 
-FreeCAD und SolidWorks bauen aus **demselben Bauplan dasselbe Teil** – in Tests volumengleich bis auf die dritte Nachkommastelle. Das gilt für die Grundfeatures (Block, Tasche, Drehteil, Bohrung, Fase, Verrundung, Schale); Muster, Spiegeln, Loft, Zug, Schrift, Import und die Scan-Werkzeuge laufen in FreeCAD.
+FreeCAD und SolidWorks bauen aus **demselben Bauplan dasselbe Teil** – in Tests volumengleich bis auf die dritte Nachkommastelle (Ausformungen und Schrift unter 0,2 % Abweichung). Nur in FreeCAD: modellierte Gewinde, Bohrspitzen, Dreh-Features auf geneigten Ebenen und die Scan-Werkzeuge.
 
 ## Voraussetzungen
 
@@ -67,6 +68,14 @@ Oder einfach schreiben: „Bau mir einen Adapter von 25 auf 19 mm Innendurchmess
 
 Wer immer dasselbe Programm und dieselben Dateien will, sagt das einmal („nimm immer FreeCAD mit STEP und STL“) – danach fragt Claude nicht mehr nach.
 
+## Neu in 0.5.0
+
+- Sicherheit: `cad.py schliessen` schließt nur noch Dokumente, die das Plugin selbst geöffnet hat, und beendet SolidWorks nur, wenn das Plugin es gestartet hat. Dokumente des Nutzers bleiben unberührt (vorher wurden alle offenen Dokumente ohne Speichern geschlossen)
+- SolidWorks-Zeichnung: Schnitte, Stufenschnitte, Einzelheiten, Ausbrüche, Ansichten nach Blickrichtung und gedreht, Prüfmaße, Bohrungsangaben, Sammelangabe Oberfläche, Hinweislinien, Stückliste, Positionsnummern, Schriftfeldtexte, A4 quer, vorhandene Firmenzeichnung überarbeiten, Teilekopie mit Gewindetiefe/Eigenschaften
+- Zeichnungsprüfung im Lauf: Maßwerte gegen das 3D-Modell, Überlappungen von Beschriftungen, Schnittbuchstaben und Ansichten
+- Baugruppen: auslesen (Komponenten, Lage, Kollisionen, Toolbox-Normteile), in SolidWorks bauen und ändern (`modell.py baugruppe`), Kaufteile nach Herstellerdaten nachbauen (`references/kaufteile.md`)
+- SolidWorks-Teilebau: Muster, Spiegeln, Loft, Zug, Schrift, Import, Formschräge, geneigte Ebenen, Teilfarbe
+
 ## Neu in 0.4.0
 
 - Bauplan: Parameter mit Formeln, Muttertaschen, Schräge, Bohrspitze, modelliertes Gewinde, geneigte Ebenen, Muster, Spiegeln, Loft, Zug, Schrift, Import fremder STEP-Teile
@@ -76,7 +85,7 @@ Wer immer dasselbe Programm und dieselben Dateien will, sagt das einmal („nimm
 
 ## Grenzen
 
-- Keine Blechabwicklungen, keine beweglichen Baugruppen; mehrere Teile werden einzeln gebaut und gemeinsam auf Durchdringung geprüft
+- Keine Blechabwicklungen, keine beweglichen Verknüpfungen: Baugruppen entstehen mit fester Lage aus dem Plan
 - Organische Freiformflächen entstehen nicht zuverlässig per Skript; ein Scan lässt sich aber 1:1 als Volumenkörper wandeln (ohne Konstruktionsverlauf)
 - Gewinde sind kosmetisch (Kernloch + Gewindedarstellung), in FreeCAD auf Wunsch modelliert (Innengewinde, für den Druck ab M6)
 - Bohrungen mit flachem Grund, in FreeCAD auf Wunsch mit Bohrspitze
@@ -87,7 +96,7 @@ Wer immer dasselbe Programm und dieselben Dateien will, sagt das einmal („nimm
 
 | Teil | Inhalt |
 |---|---|
-| `skills/cad-modellierung/` | Ablauf, Bauplan-Format, Infophase, Scan-Nachbau, freie Skripte; `scripts/modell.py` (Steuerung), `bauplan.py`, `bau_freecad.py`, `bau_solidworks.py`, `vorschau.py`, `netz.py` (Scan-Werkzeuge), `zusammen_freecad.py`, `selbsttest.py`; Beispiele |
+| `skills/cad-modellierung/` | Ablauf, Bauplan-Format, Infophase, Scan-Nachbau, freie Skripte; `scripts/modell.py` (Steuerung), `bauplan.py`, `bau_freecad.py`, `bau_solidworks.py`, `vorschau.py`, `netz.py` (Scan-Werkzeuge), `zusammen_freecad.py`, `baugruppe_solidworks.py`, `selbsttest.py`; Beispiele, Baugruppen und Kaufteile |
 | `skills/iso-gps-bemassung/` | ISO-GPS-Wissen (15 Kapitel), Zeichnungsgenerator, Passungsrechner, CAD-Anbindung `scripts/cad/` (SolidWorks, FreeCAD, Inventor, CATIA) |
 | `commands/` | die Befehle oben |
 

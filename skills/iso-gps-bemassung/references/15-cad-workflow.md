@@ -20,7 +20,7 @@ Adapterstand:
 
 | CAD | Stand | Umfang |
 |---|---|---|
-| SolidWorks (2020+; getestet 2026 dt.) | **getestet** | Analyse, Zeichnung, Ansichten, Mittellinien, Maße (Abstand, ⌀ in Längs- und Stirnansicht, Kanten, Punkte), Toleranzen (±, Abmaße, ISO-Passung mit Abmaßen, TED, Hilfsmaß, Ersatztext), Toleranzrahmen (an Fläche oder Maß), Bezüge, Oberflächen, Hinweise, Schriftfeld-Eigenschaften, SLDDRW, PDF, DXF |
+| SolidWorks (2020+; getestet 2026 dt.) | **getestet** | Analyse von Teilen **und Baugruppen**, Zeichnung neu oder **vorhandene überarbeiten** (Firmenblatt bleibt), Modellansichten (Normrichtung oder Blickrichtung, drehen, verdeckte Kanten), **Schnitte** (voll, Stufenschnitt), **Einzelheiten**, **Ausbrüche**, Mittellinien, Maße (Abstand, ⌀, Kanten, Punkte, **Bohrungsangaben**) mit Sollwertprüfung gegen die Analyse, Toleranzen (±, Abmaße, ISO-Passung, TED, Hilfsmaß, Ersatztext), **Prüfmaße**, Toleranzrahmen, Bezüge, Oberflächen und **Sammelangabe**, Hinweise und Hinweislinien, **Stückliste** und **Positionsnummern**, Schriftfeldtexte, Überlappungsprüfung, SLDDRW, PDF, DXF |
 | FreeCAD 1.1 (TechDraw) | **getestet** | Analyse, Blatt mit deutschem ISO-7200-Schriftfeld, Ansichten, Mittellinien (Bohrungen, Wellen, Bögen ≥ 180°), Maße (Abstand, ⌀ längs und Stirnansicht mit Hinweislinie, Punkte, Radius), Toleranzen (±, Abmaße, ISO-Passung mit Abmaßen über `passung.py`, TED, Hilfsmaß, Ersatztext), Toleranzrahmen, Bezüge, Oberflächen, Hinweise, FCStd, PDF, DXF. Rahmen/Bezüge/Oberflächen sind Symbole mit Hinweislinie (nicht an Kanten gebunden). |
 | Autodesk Inventor | ungetestet | wie SolidWorks über die Inventor-API; beim ersten Einsatz Protokoll genau prüfen |
 | CATIA V5 | ungetestet, teilautomatisch | Analyse, Blatt, Ansichten, Hinweise; Maße/Toleranzen als **Eintrageliste** (V5-Automation gibt generierte Kanten nicht heraus) |
@@ -103,6 +103,45 @@ Gemeinsame Felder: `id` (für Bezüge/Rahmen), `ansicht`, `tol` (`"g6"`, `"H7"`,
 
 Sonderzeichen wie im Generator: `⌀ Ⓜ Ⓛ Ⓟ Ⓔ Ⓕ Ⓣ □ ⌴ ⌵ ↧ ± °` bzw. `{D}`, `{M}` … – der Adapter setzt sie in CAD-Symbolcodes um.
 
+## Erweiterungen (SolidWorks, seit 0.5.0)
+
+**Vorhandene Zeichnung überarbeiten** (Firmenvorlage, die nur in der Zeichnung steckt):
+```json
+"blatt": {"zeichnung": "Original/Grundplatte.SLDDRW", "massstab": "1:2",
+          "loesch_texte": ["alter Hinweis"], "tabellen_behalten": false}
+```
+Die Zeichnung wird nach `ausgabe` kopiert. Ansichten, Maße, Bezüge, Rahmen, Oberflächen und Tabellen (alte Stücklisten) werden gelöscht. Notizen bleiben, weil Schriftfeldtexte Notizen sind, außer ihr Text steht in `loesch_texte`.
+`blatt.format` kennt `A4` (hochkant), `A4Q` (quer), `A3` … `A0`.
+
+**Teilekopie** (wenn die Zeichnung mit den 3D-Dateien weitergegeben wird): `"teil_kopie": {"gewinde": [{"feature": "M8x1.25 Gewindebohrung1", "tiefe": 10}], "eigenschaften": {"Werkstoff": "EN AW-6082 T6"}, "farbe": "alu"}`. Das Teil wird in den Ausgabeordner kopiert und dort geändert; das Original bleibt.
+
+**Ansichten** (`ansichten[]`, alle mit `id`, `pos` [mm], optional `massstab`, `drehen` [Grad], `hlv` [true = verdeckte Kanten gestrichelt, false = entfernt], `label_pos` [mm]):
+
+| typ | Felder | Wirkung |
+|---|---|---|
+| `modell` (Standard) | `richtung` (`vorne` …) **oder** `normale` [x, y, z] (+ optional `rechts`) | Modellansicht. `normale` = Blickrichtung zum Betrachter, unabhängig davon, wie das Modell im Raum liegt (Baugruppen: Grundplatte unten!) |
+| `schnitt` | `von` (Ansicht), `durch` [Modellpunkt mm] + `blatt` (`senkrecht`/`waagrecht`) + `halblaenge`, **oder** `linie` [[Modellpunkte]] für Stufenschnitte; `label`, `umkehren`, `optionen` | Schnittansicht. `umkehren` dreht die Blickrichtung |
+| `detail` | `von`, `mitte` [Modellpunkt], `r` [mm Modell], `massstab` (Std. 2:1), `label`, `probe` [Modellpunkt auf einer sichtbaren Kante der Einzelheit] | Einzelheit. `probe` macht die Lage der Maße in der Einzelheit sicher |
+| `ausbruch` | `in` (Ansicht), `mitte` + `r` **oder** `rechteck` [[p1], [p2]], `tiefe` [mm] | Teilschnitt in einer bestehenden Ansicht |
+
+**Maße** – zusätzlich:
+- `pruef: true` macht ein **Prüfmaß** (ovaler Rahmen, ISO 129-1). Regel: nur tolerierte Funktionsmaße (Passungen, ±-Maße, Maße mit Form-/Lagetoleranz), **keine** Maße unter Allgemeintoleranz.
+- `soll` (mm) bzw. automatisch aus der Analyse (⌀ einer Zylinderfläche, Abstand paralleler Ebenen): weicht der gemessene Wert ab (Toleranz `soll_tol`, Std. 0,005), wird das Maß wieder gelöscht und als Fehler gemeldet. So fallen Maße an Nachbarkanten auf (z. B. ⌀6,65 an einer Bohrungsfase statt ⌀6,6).
+- `typ: "bohrung"`: `punkt` (auf der Bohrungskante), `pos`, dazu `gewinde` + `gewindetiefe`, `d` (Kernloch/Bohrung) + `tiefe`, `durch`, `anzahl`, `senkung` {`d`, `winkel`}, `flachsenkung` {`d`, `tiefe`} → Hinweis mit Hinweislinie, Text waagrecht, z. B. „4× M8 ↧10“ mit „⌀6,8 ↧13“ darunter. Der Durchmesser der getroffenen Kante wird gegen `d` bzw. den Gewinde-Nenndurchmesser geprüft.
+
+**Weitere Einträge**
+- `beschriftungen`: Hinweislinie mit Text an `flaeche`, `punkt` oder Maß (`an`), `versatz`/`pos` – z. B. Rändel „DIN 82 - RGE 0,8“, Kantenangaben.
+- `sammel_oberflaeche`: `{"text": "Rz 16", "pos": [240, 176], "klammer": 16, "als_notiz": false}` – Sammelangabe nach ISO 21920-1. `als_notiz` setzt den Wert als Notiz neben das Symbol (SolidWorks druckt Rz-Werte im Symbol teils nicht ins PDF).
+- `stueckliste`: `{"ansicht": "S", "pos": [160, 74], "typ": "teile"|"oberste"|"eingerueckt", "anker": "unten_links", "spaltenbreiten": [12, 50, 38, 18], "zeilenhoehe": 8, "zeilen": {"6905": {"1": "Rillenkugellager DIN 625 - 61905", "2": "25 × 42 × 9"}}}` – Vorlage und Konfiguration automatisch. `zeilen` überschreibt Zellen der Zeile, die den Suchtext enthält (Spalte als Zahl).
+- `positionsnummern`: `{"ansicht": "S", "lage": {"1": [22, 168], "2": [110, 122]}}` – automatisch anlegen, dann je Nummer verschieben. Verdeckte Positionen als Hinweis eintragen („Pos. 4 verdeckt“).
+- `format_texte`: `[{"pos": [177, 22], "text": "Vorrichtung"}, {"suche": "$PRPSHEET:\"MASS\"", "text": " "}]` – Schriftfeldtexte im Blattformat ändern.
+- `mittellinien: "keine"` schaltet die automatischen Mittellinien ab (bei Baugruppen sinnvoll).
+- `ueberlappung_pruefen` (Std. true): grobe Prüfung der Textkästen gegeneinander, gegen fremde Ansichten, Schnitt- und Einzelheitbuchstaben und den Blattrand. Ergebnis als **Warnung** im Protokoll; die Textbreite ist geschätzt, die Sichtprüfung des PDFs bleibt Pflicht.
+
+**Baugruppen:** `teil` darf eine `.SLDASM` sein. `cad.py analysieren <baugruppe>` liefert Komponenten mit Pfad, Lage, unterdrückt/fehlend, Toolbox-Normteile und Kollisionen (Gewindeeingriffe sind markiert). Baugruppen bauen und ändern: Skill `cad-modellierung`, `references/baugruppen.md`.
+
+**Schließen:** `cad.py schliessen` schließt nur Dokumente, die das Plugin selbst geöffnet hat, ohne Speichern. SolidWorks wird nur beendet, wenn das Plugin es gestartet hat und nichts anderes mehr offen ist. Dokumente des Nutzers bleiben immer offen. Eine vom Plugin gestartete, unsichtbar hängende Instanz beendet `schliessen` ebenfalls.
+
 ## Platzierungsregeln (aus dem SolidWorks-Test)
 
 - Ansicht so legen, dass oben ≥ 60 mm (Rahmen, Bezüge, Oberflächen) und unten ≥ 40 mm (Maßketten) frei sind.
@@ -120,6 +159,14 @@ Sonderzeichen wie im Generator: `⌀ Ⓜ Ⓛ Ⓟ Ⓔ Ⓕ Ⓣ □ ⌴ ⌵ ↧ ± 
 | Maß mit falschem Wert im Protokoll | Auswahl hat Nachbarkante getroffen → `bei` verschieben oder `punkte`-Maß verwenden |
 | `Fläche … nicht in der Analyse` | Teil wurde geändert → neu analysieren, IDs im Auftrag anpassen |
 | Bezug „nicht angehängt“ | Fläche/Maß nicht auswählbar → `flaeche` statt `an` |
+| `Maß zeigt X statt Y mm` | Auswahl hat eine Nachbarkante getroffen (Fase, Senkung, Gewindedarstellung) → `bei`/`anteil` ändern, andere Ansicht oder `punkte`-Maß |
+| Maße in einer Einzelheit sitzen versetzt | `probe` (Modellpunkt auf einer sichtbaren Kante der Einzelheit) angeben |
+| Schnitt schaut in die falsche Richtung / steht auf dem Kopf | `umkehren: true`, danach `drehen` |
+| Baugruppe liegt in der Ansicht schief oder auf dem Kopf | `normale` statt `richtung` (Blick von oben auf die Grundplatte) und `drehen` |
+| `andere Datei namens … ist offen` | SolidWorks öffnet keine zwei Dateien gleichen Namens – die andere im CAD schließen |
+| `SolidWorks läuft, ist aber über COM nicht erreichbar` | unsichtbare Instanz: `cad.py schliessen` (wenn vom Plugin gestartet), sonst SolidWorks selbst beenden |
+| Schriftfeldtexte fehlen nach dem Überarbeiten | Notizen, die zum Schriftfeld gehören, nicht in `loesch_texte` aufnehmen |
+| alte Stückliste steht noch da | `tabellen_behalten` nicht setzen (Standard: alte Tabellen werden gelöscht) |
 | FreeCAD: `keine sichtbare Ecke auf Fläche …` | Fläche steht in dieser Ansicht nicht auf Kante → andere Ansicht |
 | FreeCAD: `Mantellinien … nicht sichtbar` | Zylinder verdeckt oder Blick entlang der Achse → Stirnansicht nehmen |
 | FreeCAD: Maßzahl/Rahmen überlappen | `pos`/`versatz` anpassen; Protokoll erkennt Überlappungen nicht, darum PDF ansehen |

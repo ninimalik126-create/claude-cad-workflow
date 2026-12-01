@@ -11,6 +11,10 @@
     python -I modell.py vorschau <teil.stl> <bild.png> [--ansichten …]
     python -I modell.py zusammen <a.step> <b.step> … [--step gesamt.step] [--bild bild.png]
                                                          Teile gemeinsam prüfen: Durchdringung, kleinster Abstand
+    python -I modell.py baugruppe <baugruppe.json> [--ordner <pfad>]
+                                                         SolidWorks-Baugruppe bauen oder vorhandene ändern
+                                                         (Lage, Farbe, Kollisionsprüfung) – Format in
+                                                         baugruppe_solidworks.py und references/baugruppen.md
     python -I modell.py netz pruefen|schnitte|vergleich|koerper|ausrichten …
                                                          Scan/STL vermessen, mit dem Modell vergleichen, in STEP wandeln
     python -I modell.py api <Methodenname>               SolidWorks-API-Signatur aus der Typbibliothek
@@ -425,6 +429,23 @@ def netz(rest):
     return subprocess.run([_freecad_python(u), "-I", os.path.join(HIER, "netz.py")] + rest, env=env).returncode
 
 
+def baugruppe(args):
+    """SolidWorks-Baugruppe aus Plan bauen; knapper Bericht, voller Bericht als <name>-bericht.json."""
+    import baugruppe_solidworks
+    b = baugruppe_solidworks.bauen(args.plan, args.ordner)
+    pfad = os.path.splitext(b["baugruppe"])[0] + "-bericht.json"
+    json.dump(b, open(pfad, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    for s_ in b["schritte"]:
+        print(("  ✓ " if s_["ok"] else "  ✗ ") + s_["info"])
+    for w in b["warnungen"]:
+        print("  ! " + w)
+    print(f"Baugruppe: {b['baugruppe']} – {len(b.get('komponenten', []))} Komponenten, Fehler: {b['fehler']}")
+    if b.get("vorschau"):
+        print("Vorschau: " + b["vorschau"])
+    print("Bericht: " + pfad)
+    return 1 if b["fehler"] else 0
+
+
 def zusammen(args):
     """Mehrere Teile in gemeinsamer Lage prüfen: Durchdringung und kleinster Abstand je Paar."""
     u = umgebung()
@@ -563,6 +584,9 @@ def main():
     p.add_argument("teile", nargs="+", help="STEP-, BREP- oder FCStd-Dateien in gemeinsamer Lage")
     p.add_argument("--step", help="alle Teile zusammen als eine STEP-Datei schreiben")
     p.add_argument("--bild", help="gemeinsames Vorschaubild schreiben")
+    p = sub.add_parser("baugruppe", help="SolidWorks-Baugruppe aus einem Baugruppenplan bauen oder ändern")
+    p.add_argument("plan")
+    p.add_argument("--ordner")
     sub.add_parser("netz", help="Scan/STL-Werkzeuge, siehe: modell.py netz --help")
     p = sub.add_parser("api", help="Signatur einer SolidWorks-API-Methode anzeigen")
     p.add_argument("name")
@@ -583,6 +607,8 @@ def main():
         return bauen(a)
     if a.befehl == "zusammen":
         return zusammen(a)
+    if a.befehl == "baugruppe":
+        return baugruppe(a)
     if a.befehl == "vorschau":
         import vorschau
         ans = [x.strip() for x in a.ansichten.split(",") if x.strip()] or None
